@@ -45,6 +45,15 @@ const defaultDiskUsageMaxAge = 365 * 24 * time.Hour
 // retention costs nothing user-visible.
 const defaultHighFreqStatsMaxAge = 30 * 24 * time.Hour
 
+// A VACUUM rewrites the whole database, and SQLite reuses empty pages by
+// itself, so it only runs when it gives a real share of the file back. Running
+// it after every prune rewrote the file at every scan once an install had 30
+// days of history.
+const (
+	vacuumFreeShare   = 0.20
+	vacuumMinInterval = 7 * 24 * time.Hour
+)
+
 // RetentionResult summarizes what a single RunRetention call pruned.
 type RetentionResult struct {
 	SnapshotsPruned        int
@@ -65,9 +74,10 @@ type RetentionResult struct {
 // (for service check history pruning), keeping it decoupled from the
 // full Scheduler.
 type RetentionManager struct {
-	store  storage.LifecycleStore
-	svc    storage.ServiceCheckStore
-	logger *slog.Logger
+	store      storage.LifecycleStore
+	svc        storage.ServiceCheckStore
+	logger     *slog.Logger
+	lastVacuum time.Time
 }
 
 // NewRetentionManager creates a RetentionManager.
@@ -92,10 +102,9 @@ func NewRetentionManager(store storage.LifecycleStore, svc storage.ServiceCheckS
 //  4. Prune service check history (3b)
 //  5. Prune resolved alerts
 //  6. DB size cap enforcement
-//  7. VACUUM (if anything was pruned and PruneToSizeMB didn't already vacuum)
+//  7. VACUUM (when a fifth of the file is empty, at most once a week)
 func (rm *RetentionManager) RunRetention(cfg RetentionManagerConfig) RetentionResult {
 	var result RetentionResult
-	needsVacuum := false
 
 	// 1. Prune old snapshots
 	if pruned, err := rm.store.PruneSnapshots(cfg.SnapshotMaxAge, cfg.SnapshotKeepMin); err != nil {
@@ -103,7 +112,6 @@ func (rm *RetentionManager) RunRetention(cfg RetentionManagerConfig) RetentionRe
 	} else if pruned > 0 {
 		rm.logger.Info("pruned old snapshots", "count", pruned)
 		result.SnapshotsPruned = pruned
-		needsVacuum = true
 	}
 
 	// 2. Prune orphaned findings
@@ -112,7 +120,6 @@ func (rm *RetentionManager) RunRetention(cfg RetentionManagerConfig) RetentionRe
 	} else if pruned > 0 {
 		rm.logger.Info("pruned orphaned findings", "count", pruned)
 		result.OrphansPruned = pruned
-		needsVacuum = true
 	}
 
 	// 3. Prune notification log
@@ -121,7 +128,6 @@ func (rm *RetentionManager) RunRetention(cfg RetentionManagerConfig) RetentionRe
 	} else if pruned > 0 {
 		rm.logger.Info("pruned notification log", "count", pruned)
 		result.NotificationsPruned = pruned
-		needsVacuum = true
 	}
 
 	// 3b. Prune service check history
@@ -131,7 +137,6 @@ func (rm *RetentionManager) RunRetention(cfg RetentionManagerConfig) RetentionRe
 		} else if pruned > 0 {
 			rm.logger.Info("pruned service check history", "count", pruned)
 			result.ServiceChecksPruned = pruned
-			needsVacuum = true
 		}
 	}
 
@@ -147,7 +152,6 @@ func (rm *RetentionManager) RunRetention(cfg RetentionManagerConfig) RetentionRe
 	} else if pruned > 0 {
 		rm.logger.Info("pruned disk usage history", "count", pruned)
 		result.DiskUsageHistoryPruned = pruned
-		needsVacuum = true
 	}
 
 	// 3d. Prune the high-frequency stat tables (container_stats_history,
@@ -161,21 +165,18 @@ func (rm *RetentionManager) RunRetention(cfg RetentionManagerConfig) RetentionRe
 	} else if pruned > 0 {
 		rm.logger.Info("pruned container stats history", "count", pruned)
 		result.ContainerStatsPruned = pruned
-		needsVacuum = true
 	}
 	if pruned, err := rm.store.PruneProcessHistory(hfCutoff); err != nil {
 		rm.logger.Warn("prune process history failed", "error", err)
 	} else if pruned > 0 {
 		rm.logger.Info("pruned process history", "count", pruned)
 		result.ProcessHistoryPruned = pruned
-		needsVacuum = true
 	}
 	if pruned, err := rm.store.PruneSpeedTestHistory(hfCutoff); err != nil {
 		rm.logger.Warn("prune speedtest history failed", "error", err)
 	} else if pruned > 0 {
 		rm.logger.Info("pruned speedtest history", "count", pruned)
 		result.SpeedTestHistoryPruned = pruned
-		needsVacuum = true
 	}
 
 	// 4. Prune resolved alerts
@@ -184,7 +185,6 @@ func (rm *RetentionManager) RunRetention(cfg RetentionManagerConfig) RetentionRe
 	} else if pruned > 0 {
 		rm.logger.Info("pruned old alerts", "count", pruned)
 		result.AlertsPruned = pruned
-		needsVacuum = true
 	}
 
 	// 5. DB size cap
@@ -195,20 +195,37 @@ func (rm *RetentionManager) RunRetention(cfg RetentionManagerConfig) RetentionRe
 			rm.logger.Warn("DB size exceeded cap, pruned snapshots",
 				"pruned", pruned, "cap_mb", cfg.MaxDBSizeMB)
 			result.SizePruned = pruned
-			needsVacuum = false // PruneToSizeMB already vacuums
 		}
 	}
 
 	// 6. VACUUM to reclaim space
-	if needsVacuum {
-		if err := rm.store.Vacuum(); err != nil {
-			rm.logger.Warn("vacuum failed", "error", err)
-		} else {
-			result.Vacuumed = true
-		}
-	}
+	result.Vacuumed = rm.vacuumIfWorthIt(time.Now())
 
 	return result
+}
+
+// vacuumIfWorthIt compacts the database when enough of the file is empty, and
+// reports whether it did. A failed attempt counts towards the weekly limit
+// too, so a full disk isn't retried at every scan.
+func (rm *RetentionManager) vacuumIfWorthIt(now time.Time) bool {
+	size, err := rm.store.Size()
+	if err != nil {
+		rm.logger.Warn("read database size failed", "error", err)
+		return false
+	}
+	if freeMB := size.FileMB - size.UsedMB; freeMB <= 0 || freeMB < size.FileMB*vacuumFreeShare {
+		return false
+	}
+	if !rm.lastVacuum.IsZero() && now.Sub(rm.lastVacuum) < vacuumMinInterval {
+		return false
+	}
+	rm.lastVacuum = now
+	if err := rm.store.Vacuum(); err != nil {
+		rm.logger.Warn("vacuum failed", "error", err)
+		return false
+	}
+	rm.logger.Info("database compacted", "file_mb", int(size.FileMB), "data_mb", int(size.UsedMB))
+	return true
 }
 
 // BackupManagerConfig holds backup scheduling settings for RunBackup.

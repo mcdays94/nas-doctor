@@ -145,6 +145,7 @@ type LifecycleStore interface {
 	PruneSpeedTestHistory(cutoff time.Time) (int64, error)
 	PruneToSizeMB(targetMB float64) (int, error)
 	Vacuum() error
+	Size() (DBSize, error)
 	GetDBStats() (*DBStats, error)
 	CreateBackup(backupDir string, logger *slog.Logger) (*BackupResult, error)
 	Close() error

@@ -2806,6 +2806,36 @@ func (d *DB) Vacuum() error {
 	return err
 }
 
+// DBSize is how big the database file is and how much of it holds data.
+// Deleted rows leave empty pages that SQLite fills again later. The file
+// itself only shrinks when VACUUM runs.
+type DBSize struct {
+	FileMB float64
+	UsedMB float64
+}
+
+// Size reads the database size from SQLite's page counters.
+func (d *DB) Size() (DBSize, error) {
+	var pages, free, pageSize int64
+	for _, p := range []struct {
+		pragma string
+		dest   *int64
+	}{
+		{"page_count", &pages},
+		{"freelist_count", &free},
+		{"page_size", &pageSize},
+	} {
+		if err := d.db.QueryRow("PRAGMA " + p.pragma).Scan(p.dest); err != nil {
+			return DBSize{}, fmt.Errorf("read %s: %w", p.pragma, err)
+		}
+	}
+	const mb = 1024 * 1024
+	return DBSize{
+		FileMB: float64(pages*pageSize) / mb,
+		UsedMB: float64((pages-free)*pageSize) / mb,
+	}, nil
+}
+
 // DBStats returns size information about the database.
 type DBStats struct {
 	FileSizeMB       float64 `json:"file_size_mb"`
@@ -2842,11 +2872,11 @@ func (d *DB) GetDBStats() (*DBStats, error) {
 		}
 	}
 
-	// DB file size via page_count * page_size
-	var pageCount, pageSize int64
-	d.db.QueryRow("PRAGMA page_count").Scan(&pageCount)
-	d.db.QueryRow("PRAGMA page_size").Scan(&pageSize)
-	stats.FileSizeMB = float64(pageCount*pageSize) / (1024 * 1024)
+	size, err := d.Size()
+	if err != nil {
+		return nil, err
+	}
+	stats.FileSizeMB = size.FileMB
 
 	// Oldest and newest snapshot timestamps
 	d.db.QueryRow("SELECT COALESCE(MIN(timestamp), '') FROM snapshots").Scan(&stats.OldestSnapshot)
@@ -2917,51 +2947,84 @@ func (d *DB) PruneSpeedTestHistory(cutoff time.Time) (int64, error) {
 	return n, nil
 }
 
-// PruneToSizeMB aggressively deletes the oldest snapshots until the DB is under the target size.
-// Returns the number of snapshots deleted.
-func (d *DB) PruneToSizeMB(targetMB float64) (int, error) {
-	totalPruned := 0
-	for i := 0; i < 20; i++ { // max 20 iterations to avoid infinite loop
-		stats, err := d.GetDBStats()
-		if err != nil {
-			return totalPruned, err
+const (
+	// sizeCapTarget is how full PruneToSizeMB leaves the database, as a share
+	// of the cap. The gap gives new scans room, so one prune lasts for days.
+	sizeCapTarget = 0.95
+	// sizeCapKeepSnapshots survive however small the cap is.
+	sizeCapKeepSnapshots = 5
+)
+
+// PruneToSizeMB deletes the oldest history until the data fits just under
+// capMB, and returns how many snapshots it deleted.
+//
+// It measures the data, never the file. The file keeps its size until VACUUM
+// runs, so a loop that waits for it to shrink deletes almost everything.
+func (d *DB) PruneToSizeMB(capMB float64) (int, error) {
+	size, err := d.Size()
+	if err != nil || size.UsedMB <= capMB {
+		return 0, err
+	}
+	pruned := 0
+	for size.UsedMB > capMB*sizeCapTarget {
+		n, err := d.pruneOldestSnapshots()
+		pruned += n
+		if err != nil || n == 0 {
+			return pruned, err
 		}
-		if stats.FileSizeMB <= targetMB || stats.SnapshotCount <= 5 {
-			break // under target or at minimum
-		}
-		// Delete the oldest 10% of snapshots (at least 5)
-		batchSize := stats.SnapshotCount / 10
-		if batchSize < 5 {
-			batchSize = 5
-		}
-		// Delete oldest batch
-		_, err = d.db.Exec(`
-			DELETE FROM findings WHERE snapshot_id IN (
-				SELECT id FROM snapshots ORDER BY timestamp ASC LIMIT ?
-			)`, batchSize)
-		if err != nil {
-			return totalPruned, err
-		}
-		// NOTE: disk_usage_history excluded — no snapshot_id column; see PruneSnapshots.
-		for _, table := range []string{"smart_history", "system_history", "gpu_history", "container_stats_history", "speedtest_history", "process_history"} {
-			d.db.Exec(fmt.Sprintf(`DELETE FROM %s WHERE snapshot_id IN (
-				SELECT id FROM snapshots ORDER BY timestamp ASC LIMIT ?
-			)`, table), batchSize)
-		}
-		result, err := d.db.Exec("DELETE FROM snapshots WHERE id IN (SELECT id FROM snapshots ORDER BY timestamp ASC LIMIT ?)", batchSize)
-		if err != nil {
-			return totalPruned, err
-		}
-		n, _ := result.RowsAffected()
-		totalPruned += int(n)
-		if n == 0 {
-			break
+		if size, err = d.Size(); err != nil {
+			return pruned, err
 		}
 	}
-	if totalPruned > 0 {
-		d.Vacuum()
+	return pruned, nil
+}
+
+// pruneOldestSnapshots deletes the oldest 2% of snapshots, and every
+// container, process and service check row recorded before the oldest snapshot
+// that stays. Those rows belong to no snapshot. If they stayed, a busy server
+// could fill the cap with them and lose every snapshot instead.
+//
+// disk_usage_history is left out, as in PruneSnapshots: the capacity forecast
+// needs a year of it, and it is small.
+func (d *DB) pruneOldestSnapshots() (int, error) {
+	tx, err := d.db.Begin()
+	if err != nil {
+		return 0, err
 	}
-	return totalPruned, nil
+	defer tx.Rollback()
+
+	var count int
+	if err := tx.QueryRow("SELECT COUNT(*) FROM snapshots").Scan(&count); err != nil {
+		return 0, err
+	}
+	step := min(max(count/50, 1), count-sizeCapKeepSnapshots)
+	if step <= 0 {
+		return 0, nil
+	}
+
+	const (
+		oldest    = "SELECT id FROM snapshots ORDER BY timestamp ASC LIMIT ?"
+		firstKept = "SELECT timestamp FROM snapshots ORDER BY timestamp ASC LIMIT 1 OFFSET ?"
+	)
+	for _, stmt := range []string{
+		"DELETE FROM container_stats_history WHERE timestamp < (" + firstKept + ")",
+		"DELETE FROM process_history WHERE timestamp < (" + firstKept + ")",
+		"DELETE FROM service_checks_history WHERE checked_at < (" + firstKept + ")",
+		"DELETE FROM speedtest_history WHERE snapshot_id IN (" + oldest + ")",
+		"DELETE FROM smart_history WHERE snapshot_id IN (" + oldest + ")",
+		"DELETE FROM system_history WHERE snapshot_id IN (" + oldest + ")",
+		"DELETE FROM gpu_history WHERE snapshot_id IN (" + oldest + ")",
+		"DELETE FROM findings WHERE snapshot_id IN (" + oldest + ")",
+		"DELETE FROM snapshots WHERE id IN (" + oldest + ")",
+	} {
+		if _, err := tx.Exec(stmt, step); err != nil {
+			return 0, fmt.Errorf("prune oldest history: %w", err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return step, nil
 }
 
 // ---------- Bulk sparkline data ----------
