@@ -2,6 +2,7 @@ package collector
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os/exec"
 	"time"
@@ -19,6 +20,9 @@ import (
 // can proceed.
 const defaultExecTimeout = 60 * time.Second
 
+// errTimedOut marks the error of a command that was killed at its deadline.
+var errTimedOut = errors.New("timed out")
+
 // execCmdContext runs name+args with a hard deadline and returns their combined
 // stdout+stderr, mirroring (*exec.Cmd).CombinedOutput. On timeout the whole
 // process group is SIGKILLed (not just the direct child) via the shared
@@ -34,7 +38,7 @@ func execCmdContext(timeout time.Duration, name string, args ...string) (string,
 	cmd.WaitDelay = 5 * time.Second
 	out, err := cmd.CombinedOutput()
 	if ctx.Err() == context.DeadlineExceeded {
-		return string(out), fmt.Errorf("%s timed out after %s", name, timeout)
+		return string(out), fmt.Errorf("%s %w after %s", name, errTimedOut, timeout)
 	}
 	return string(out), err
 }
@@ -52,7 +56,7 @@ func execOutputContext(timeout time.Duration, name string, args ...string) ([]by
 	cmd.WaitDelay = 5 * time.Second
 	out, err := cmd.Output()
 	if ctx.Err() == context.DeadlineExceeded {
-		return out, fmt.Errorf("%s timed out after %s", name, timeout)
+		return out, fmt.Errorf("%s %w after %s", name, errTimedOut, timeout)
 	}
 	return out, err
 }

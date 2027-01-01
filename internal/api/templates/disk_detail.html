@@ -30,8 +30,10 @@ body.theme-clean{
   --red:#dc2626;--red-bg:rgba(220,38,38,0.08);
   --border:rgba(0,0,0,0.08);
 }
-html{background:var(--bg-base);color:var(--text-primary);font-family:"Inter",system-ui,-apple-system,sans-serif;font-feature-settings:"cv01","ss03";font-size:14px;line-height:1.5;-webkit-font-smoothing:antialiased}
-body{min-height:100vh;padding:calc(var(--sp)*3);transition:background 0.2s,color 0.2s}
+html{font-family:"Inter",system-ui,-apple-system,sans-serif;font-feature-settings:"cv01","ss03";font-size:14px;line-height:1.5;-webkit-font-smoothing:antialiased}
+/* The theme's colours are set on body.theme-*, so the page has to take them
+   here. On html, the Clean theme kept Midnight's background and white text. */
+body{background:var(--bg-base);color:var(--text-primary);min-height:100vh;padding:calc(var(--sp)*3);transition:background 0.2s,color 0.2s}
 a{color:var(--accent);text-decoration:none}
 a:hover{color:var(--accent-hover)}
 
@@ -61,6 +63,7 @@ a:hover{color:var(--accent-hover)}
 .health-status{font-size:14px;font-weight:700;letter-spacing:0.5px;margin-bottom:8px}
 .health-status.passed{color:var(--green)}
 .health-status.failed{color:var(--red)}
+.not-scanned{padding:12px 16px;margin-bottom:calc(var(--sp)*3);background:var(--bg-elevated);border:1px solid var(--border);border-radius:var(--radius);color:var(--text-secondary);font-size:13px}
 .health-meta{font-size:12px;color:var(--text-tertiary);line-height:1.6}
 .drive-type-badge{display:inline-block;padding:2px 8px;font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:0.5px;border-radius:4px;margin-top:6px;color:var(--accent);background:rgba(94,106,210,0.1)}
 
@@ -204,21 +207,22 @@ fetch("/api/v1/status").then(function(r){return r.json()}).then(function(d){if(d
   var diskHistoryHours = 24;
 
   /* ── Fetch disk data ──────────────────────────────────────────── */
+  var rendered = false;
   function fetchAndRender(hours) {
-    return fetch("/api/v1/disks/" + encodeURIComponent(serial) + "?hours=" + hours)
-      .then(function(resp) {
-        if (!resp.ok) throw new Error("HTTP " + resp.status);
-        return resp.json();
+    return NasLoad.json("/api/v1/disks/" + encodeURIComponent(serial) + "?hours=" + hours)
+      .then(function(data) {
+        diskHistoryHours = hours;
+        renderPage(data);
+        rendered = true;
+      })
+      .catch(function(err) {
+        /* Once the page is up it stays up: NasLoad says how old it is. */
+        if (!rendered) showError("The drive data could not be loaded: " + err.message);
       });
   }
 
-  fetchAndRender(diskHistoryHours)
-    .then(function(data) {
-      renderPage(data);
-    })
-    .catch(function(err) {
-      showError("Failed to load disk data: " + err.message);
-    });
+  NasLoad.onRetry(function() { fetchAndRender(diskHistoryHours); });
+  fetchAndRender(diskHistoryHours);
 
   /* ── Range selector handler ────────────────────────────────────
      Re-fetch with a new window, re-render the full page so the
@@ -227,12 +231,7 @@ fetch("/api/v1/status").then(function(r){return r.json()}).then(function(d){if(d
      (no-?hours=) code path is preserved server-side for external
      callers — see issue #166 for the backward-compat contract.
   */
-  window._loadDiskHistoryRange = function(hours) {
-    diskHistoryHours = hours;
-    fetchAndRender(hours)
-      .then(function(data) { renderPage(data); })
-      .catch(function(err) { showError("Failed to load disk data: " + err.message); });
-  };
+  window._loadDiskHistoryRange = fetchAndRender;
 
   /* ── Error state ──────────────────────────────────────────────── */
   function showError(msg) {
@@ -354,12 +353,36 @@ fetch("/api/v1/status").then(function(r){return r.json()}).then(function(d){if(d
     return arr;
   }
 
+  /* ── A drive that was not in the last scan ────────────────────────
+     Asleep, unplugged or not answering. Its last reading is all there is
+     to show, and only what the history keeps of it. */
+  function lastReading(point) {
+    return {
+      temperature_c: point.temperature,
+      reallocated_sectors: point.reallocated,
+      pending_sectors: point.pending,
+      udma_crc_errors: point.udma_crc,
+      command_timeout: point.command_timeout,
+      power_on_hours: point.power_on_hours,
+      health_passed: point.health_passed
+    };
+  }
+
   /* ── Render the full page ─────────────────────────────────────── */
   function renderPage(data) {
-    var disk = data.current || {};
     var history = data.history || [];
     var findings = data.findings || [];
-    var score = computeHealthScore(disk);
+    var disk = data.current;
+    var readAt = "";
+    if (!disk) {
+      if (!history.length) {
+        showError("No readings of drive " + serial + " so far.");
+        return;
+      }
+      var last = history[history.length - 1];
+      disk = lastReading(last);
+      readAt = new Date(last.timestamp).toLocaleString();
+    }
 
     var html = "";
 
@@ -372,7 +395,7 @@ fetch("/api/v1/status").then(function(r){return r.json()}).then(function(d){if(d
     html += "<a href=\"/stats\" class=\"back-link\">Stats</a>";
     html += "<a href=\"/settings\" class=\"back-link\" title=\"Settings\"><svg width=\"14\" height=\"14\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" style=\"vertical-align:middle\"><circle cx=\"12\" cy=\"12\" r=\"3\"/><path d=\"M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z\"/></svg></a>";
     html += "</div>";
-    html += "<h1 class=\"drive-title\">" + escHtml(disk.model || "Unknown Drive") + "</h1>";
+    html += "<h1 class=\"drive-title\">" + escHtml(disk.model || (readAt ? "Drive " + serial : "Unknown Drive")) + "</h1>";
     html += "<div class=\"badge-row\">";
     html += "<span class=\"badge\">" + escHtml(disk.serial || serial) + "</span>";
     if (disk.device) html += "<span class=\"badge\">" + escHtml(disk.device) + "</span>";
@@ -384,25 +407,35 @@ fetch("/api/v1/status").then(function(r){return r.json()}).then(function(d){if(d
 
     /* ── Health Score Card ─────────────────────────────────────── */
     html += "<div class=\"health-score-card\">";
-    html += "<div class=\"health-gauge-wrap\"><canvas id=\"healthGauge\" width=\"160\" height=\"100\"></canvas></div>";
     var passed = disk.health_passed !== false;
-    html += "<div class=\"health-status " + (passed ? "passed" : "failed") + "\">" + (passed ? "PASSED" : "FAILED") + "</div>";
+    if (readAt && passed) {
+      html += "<div class=\"health-status\">Not in the last scan</div>";
+    } else {
+      if (!readAt) html += "<div class=\"health-gauge-wrap\"><canvas id=\"healthGauge\" width=\"160\" height=\"100\"></canvas></div>";
+      html += "<div class=\"health-status " + (passed ? "passed" : "failed") + "\">" + (passed ? "PASSED" : "FAILED") + "</div>";
+    }
     html += "<div class=\"health-meta\">";
+    if (readAt) html += "Last read " + escHtml(readAt) + "<br>";
     if (disk.power_on_hours !== undefined && disk.power_on_hours !== null) {
       var ageYears = (disk.power_on_hours / 8766).toFixed(1);
       html += "Age: " + ageYears + " years<br>";
     }
     html += "</div>";
-    html += "<div class=\"drive-type-badge\">" + driveTypeLabel(disk.disk_type) + "</div>";
+    if (!readAt) html += "<div class=\"drive-type-badge\">" + driveTypeLabel(disk.disk_type) + "</div>";
     html += "</div>";
     html += "</div>"; /* end page-header */
+
+    if (readAt) {
+      html += "<div class=\"not-scanned\">This drive was not in the last scan. It may be asleep, unplugged or not answering. " +
+        "Everything below is from its last reading, " + escHtml(readAt) + ".</div>";
+    }
 
     /* ── SMART Attributes Table ────────────────────────────────── */
     html += "<div class=\"section-heading\">SMART Attributes</div>";
     html += "<div class=\"smart-table-wrap\">";
     html += "<table class=\"smart-table\">";
     html += "<thead><tr>";
-    html += "<th>Attribute</th><th>Current Value</th><th>Status</th><th>Trend</th>";
+    html += "<th>Attribute</th><th>" + (readAt ? "Last Value" : "Current Value") + "</th><th>Status</th><th>Trend</th>";
     html += "</tr></thead>";
     html += "<tbody>";
 
@@ -451,14 +484,16 @@ fetch("/api/v1/status").then(function(r){return r.json()}).then(function(d){if(d
     html += "<td class=\"sparkline-cell\"><canvas id=\"sparkCt\"></canvas></td>";
     html += "</tr>";
 
-    var offlineVal = disk.offline_uncorrectable || 0;
-    var offlineSt = offlineVal === 0 ? { cls: "status-good", label: "OK" } : { cls: "status-bad", label: "Bad" };
-    html += "<tr>";
-    html += "<td class=\"attr-name\">Offline Uncorrectable</td>";
-    html += "<td class=\"attr-value\">" + offlineVal.toLocaleString() + "</td>";
-    html += "<td><span class=\"status-pill " + offlineSt.cls + "\">" + offlineSt.label + "</span></td>";
-    html += "<td class=\"sparkline-cell\">—</td>";
-    html += "</tr>";
+    if (!readAt) {
+      var offlineVal = disk.offline_uncorrectable || 0;
+      var offlineSt = offlineVal === 0 ? { cls: "status-good", label: "OK" } : { cls: "status-bad", label: "Bad" };
+      html += "<tr>";
+      html += "<td class=\"attr-name\">Offline Uncorrectable</td>";
+      html += "<td class=\"attr-value\">" + offlineVal.toLocaleString() + "</td>";
+      html += "<td><span class=\"status-pill " + offlineSt.cls + "\">" + offlineSt.label + "</span></td>";
+      html += "<td class=\"sparkline-cell\">—</td>";
+      html += "</tr>";
+    }
 
     var pohVal = disk.power_on_hours || 0;
     var pohYears = (pohVal / 8766).toFixed(1);
@@ -569,7 +604,7 @@ fetch("/api/v1/status").then(function(r){return r.json()}).then(function(d){if(d
       ["Serial Number", disk.serial || serial],
       ["Firmware", disk.firmware || "—"],
       ["Size", formatSize(disk.size_gb)],
-      ["Type", driveTypeLabel(disk.disk_type)],
+      ["Type", readAt ? "—" : driveTypeLabel(disk.disk_type)],
       ["ATA Port", disk.ata_port || "—"],
       ["Array Slot", disk.array_slot || "—"],
       ["Power On Hours", pohVal.toLocaleString()],

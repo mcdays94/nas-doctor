@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 )
 
 // Authentication model
@@ -167,14 +168,23 @@ const (
 	viaLocal   = "local"
 )
 
-// signedInVia reports how r satisfies sign-in, or "" if it does not.
-func signedInVia(r *http.Request, settings Settings) string {
+// provenVia reports how r shows that it holds the API key, whether or not
+// this instance asks for it, or "" if it does not.
+func provenVia(r *http.Request, settings Settings) string {
 	if requestHasKey(r, settings.APIKey) {
 		return viaKey
 	}
 	if c, err := r.Cookie(sessionCookieName); err == nil &&
 		validSessionToken(settings.APIKey, c.Value, time.Now(), settings.sessionLifetime()) {
 		return viaSession
+	}
+	return ""
+}
+
+// signedInVia reports how r satisfies sign-in, or "" if it does not.
+func signedInVia(r *http.Request, settings Settings) string {
+	if via := provenVia(r, settings); via != "" {
+		return via
 	}
 	if settings.Access.TrustLocalNetwork && describeClient(r, settings.Access.LocalHosts).Local {
 		return viaLocal
@@ -384,9 +394,10 @@ func (s *Server) limitRequestBody(next http.Handler) http.Handler {
 
 // ---------- Sign-in ----------
 
-// loginLimiter slows key guessing through the sign-in form: a handful of
-// failures per client address, plus a global ceiling so rotating the
-// (spoofable) forwarded address does not help.
+// loginLimiter counts the wrong keys sent through the sign-in form, per
+// address and in total. Past the limit the form answers 429 and the log stops
+// naming each one. The right key always works: a limit that held it back
+// would let anyone who can reach the form lock the owner out.
 type loginLimiter struct {
 	mu      sync.Mutex
 	perIP   map[string]*loginWindow
@@ -468,7 +479,9 @@ func clientIP(r *http.Request) string {
 	return host
 }
 
-// handleLogin exchanges the API key for a session cookie.
+// handleLogin exchanges the API key for a session cookie. It also does so
+// while sign-in is off: Settings asks for a key that was set earlier before
+// it turns sign-in on.
 // POST /api/v1/auth/login {"api_key":"..."}
 func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	settings, err := s.loadSettings()
@@ -476,15 +489,9 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "settings unavailable"})
 		return
 	}
-	if settings.accessMode() != accessSignIn {
+	if settings.accessMode() == accessOpen {
 		// Nothing to sign in to; let the page carry on to the dashboard.
 		writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "auth_required": false})
-		return
-	}
-	ip := clientIP(r)
-	if s.loginLimiter.blocked(ip) {
-		w.Header().Set("Retry-After", strconv.Itoa(int(loginWindowLen/time.Second)))
-		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "too many attempts, try again in a few minutes"})
 		return
 	}
 	body, err := io.ReadAll(r.Body)
@@ -500,12 +507,31 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !secureEqual(strings.TrimSpace(req.APIKey), settings.APIKey) {
-		s.loginLimiter.recordFailure(ip)
-		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "that key is not correct"})
+		s.refuseLogin(w, r)
 		return
 	}
 	setSessionCookie(w, r, settings.APIKey, settings.sessionLifetime())
 	writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "auth_required": true})
+}
+
+// refuseLogin answers a wrong key. It counts by the address the connection
+// came from, because anyone can put any address in a forwarding header.
+func (s *Server) refuseLogin(w http.ResponseWriter, r *http.Request) {
+	address := peerAddr(r)
+	if host, _, err := net.SplitHostPort(address); err == nil {
+		address = host
+	}
+	if s.loginLimiter.blocked(address) {
+		w.Header().Set("Retry-After", strconv.Itoa(int(loginWindowLen/time.Second)))
+		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "that key is not correct, and there were many wrong ones before it"})
+		return
+	}
+	s.loginLimiter.recordFailure(address)
+	s.logger.Warn("sign-in refused: wrong key", "address", address)
+	if s.loginLimiter.blocked(address) {
+		s.logger.Warn("too many wrong keys, the next ones are not logged", "address", address, "for", loginWindowLen)
+	}
+	writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "that key is not correct"})
 }
 
 // handleLogout clears the session cookie.
@@ -531,6 +557,11 @@ func (s *Server) handleLoginPage(w http.ResponseWriter, r *http.Request) {
 // keeps the sign-in redirect from being used to bounce people to another
 // site.
 func safeNextPath(next string) string {
+	// Browsers drop tabs and line breaks from an address, which turns
+	// "/\t/evil.example" into "//evil.example".
+	if strings.ContainsFunc(next, unicode.IsControl) {
+		return "/"
+	}
 	if !strings.HasPrefix(next, "/") || strings.HasPrefix(next, "//") || strings.HasPrefix(next, "/\\") {
 		return "/"
 	}

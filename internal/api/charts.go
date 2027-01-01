@@ -1220,6 +1220,106 @@ window.NasSpeedLive={create:createSpeedLive};
 })();
 
 /* ================================================================
+   NasLoad — Loads JSON, and says so when it can't.
+   A page that reads a failed request as an empty reply shows "0
+   critical" for a server it knows nothing about. NasLoad.json rejects
+   on every error status, so the page can keep what it had. While
+   anything fails to load, a notice on top of the page says how old the
+   data is.
+   ================================================================ */
+(function(){
+"use strict";
+
+var loadedAt = {};  /* address -> when it last loaded */
+var failing = {};   /* address -> HTTP status, 0 when nothing answered */
+var retry = null;
+var bar = null;
+var painting = null;
+
+/* opts.missing: a 404 means there is nothing yet, like the snapshot before
+   the first scan, and resolves to null. */
+function json(url, opts) {
+  var address = url.split("?")[0];
+  return fetch(url).then(function(r) {
+    if (r.status === 404 && opts && opts.missing) return null;
+    if (r.ok) return r.json();
+    return r.json().catch(function() { return null; }).then(function(body) {
+      var err = new Error((body && body.error) || "HTTP " + r.status);
+      err.status = r.status;
+      throw err;
+    });
+  }).then(function(data) {
+    loadedAt[address] = Date.now();
+    delete failing[address];
+    paintSoon();
+    return data;
+  }, function(err) {
+    failing[address] = err.status || 0;
+    paintSoon();
+    throw err;
+  });
+}
+
+/* Leaving a page aborts what it was loading. The short wait keeps that from
+   flashing a notice on the way out. */
+function paintSoon() {
+  if (!painting) painting = setTimeout(function() { painting = null; paint(); }, 300);
+}
+
+function paint() {
+  var addresses = Object.keys(failing);
+  if (!addresses.length) {
+    if (bar) bar.style.display = "none";
+    return;
+  }
+  var oldest = Infinity, signedOut = false;
+  addresses.forEach(function(a) {
+    oldest = Math.min(oldest, loadedAt[a] || 0);
+    if (failing[a] === 401) signedOut = true;
+  });
+  var since = "";
+  if (oldest) {
+    var when = new Date(oldest);
+    since = Date.now() - oldest < 12 * 3600 * 1000
+      ? when.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
+      : when.toLocaleString();
+  }
+  var text = signedOut ? "You are signed out." : since ? "Could not refresh." : "Some of this page could not be loaded.";
+  if (since) text += " You are looking at data from " + since + ".";
+  show(text, signedOut ? "Sign in" : "Try again", signedOut || !retry);
+}
+
+function show(text, action, reload) {
+  if (!bar) {
+    bar = document.createElement("div");
+    bar.className = "nas-load-notice";
+    bar.setAttribute("role", "status");
+    bar.style.cssText = "position:sticky;top:0;z-index:1000;display:flex;flex-wrap:wrap;gap:4px 12px;align-items:center;justify-content:center;padding:8px 16px;background:#fbbf24;color:#1c1300;font-size:13px;font-weight:500;line-height:1.5";
+    bar.appendChild(document.createElement("span"));
+    var button = document.createElement("button");
+    button.type = "button";
+    button.style.cssText = "font:inherit;font-weight:600;color:inherit;background:transparent;border:1px solid rgba(28,19,0,0.55);border-radius:6px;padding:3px 12px;cursor:pointer";
+    bar.appendChild(button);
+    /* Edge to edge, whatever padding the page has. */
+    var page = getComputedStyle(document.body);
+    bar.style.margin = "-" + page.paddingTop + " -" + page.paddingRight + " 0 -" + page.paddingLeft;
+    document.body.insertBefore(bar, document.body.firstChild);
+  }
+  bar.style.display = "flex";
+  bar.firstChild.textContent = text;
+  bar.lastChild.textContent = action;
+  /* Reloading also leads to the sign-in page when that is what is missing. */
+  bar.lastChild.onclick = function() { if (reload) location.reload(); else retry(); };
+}
+
+window.NasLoad = {
+  json: json,
+  /* What "Try again" runs. Without it, the page is reloaded. */
+  onRetry: function(fn) { retry = fn; }
+};
+})();
+
+/* ================================================================
    NasDrag — Pointer-based section reorder for dashboard columns.
    Sections lift and follow the cursor; others animate to fill the gap.
    ================================================================ */
@@ -1595,7 +1695,9 @@ window.NasSwipe = { init: init };
 (function(){
 "use strict";
 
-var SEV_ORDER = { critical: 0, warning: 1, info: 2, ok: 3 };
+/* From 1, not 0: the sorts below read a missing rank as "|| 9", and a 0
+   would be taken for missing and put critical last. */
+var SEV_ORDER = { critical: 1, warning: 2, info: 3, ok: 4 };
 var SORT_KEY = "nas-doctor-sort-prefs";
 
 function getPrefs() {

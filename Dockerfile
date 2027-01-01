@@ -1,5 +1,5 @@
 # Multi-stage multi-arch Dockerfile
-FROM --platform=$BUILDPLATFORM golang:1.25-alpine AS builder
+FROM --platform=$BUILDPLATFORM golang:1.27-alpine AS builder
 
 ARG TARGETOS TARGETARCH VERSION=dev
 
@@ -13,8 +13,8 @@ RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} \
     go build -ldflags="-s -w -X main.version=${VERSION}" \
     -o /nas-doctor ./cmd/nas-doctor
 
-# Runtime
-FROM alpine:3.21
+# Runtime. Alpine 3.24 gets security fixes until 1 June 2028.
+FROM alpine:3.24
 
 LABEL org.opencontainers.image.title="NAS Doctor" \
       org.opencontainers.image.description="Local NAS diagnostic and monitoring tool with SMART analysis, Prometheus metrics, and webhook alerts" \
@@ -29,8 +29,8 @@ LABEL org.opencontainers.image.title="NAS Doctor" \
 COPY --from=builder /nas-doctor /app/nas-doctor
 
 # Critical packages
-# Note: Alpine 3.21 ships mtr only as "mtr" (not "mtr-tiny" like Debian) — in
-# the community repo. See https://pkgs.alpinelinux.org/packages?name=mtr&branch=v3.21
+# Note: Alpine ships mtr only as "mtr" (not "mtr-tiny" like Debian) — in
+# the community repo. See https://pkgs.alpinelinux.org/packages?name=mtr&branch=v3.24
 # borgbackup: bundled in-image (issue #279) so users only need to mount
 # their repo path. Alpine's community repo ships Borg musl-compiled,
 # which avoids the glibc-vs-musl ABI mismatch that made the previous

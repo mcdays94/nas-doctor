@@ -491,10 +491,20 @@ fetch("/api/v1/settings").then(function(r){return r.json()}).then(function(d){
 }).catch(function(){});
 fetch("/api/v1/status").then(function(r){return r.json()}).then(function(d){if(d.hostname)document.title="NAS Doctor — "+d.hostname;}).catch(function(){});
 
+/* A table that can't be refreshed keeps its rows, as long as they are the
+   ones asked for: NasLoad's notice says how old they are. */
+var tableShows = {};
+function tableLoaded(id, filter) { tableShows[id] = filter; }
+function tableFailed(id, filter, message) {
+  var tbody = document.getElementById(id);
+  if (!tbody || tableShows[id] === filter) return;
+  delete tableShows[id];
+  tbody.innerHTML = '<tr><td colspan="6" class="log-empty">' + escapeHtml(message) + '</td></tr>';
+}
+
 /* ========== Alert summary ========== */
 function loadAlertSummary() {
-  fetch("/api/v1/alerts?status=")
-    .then(function(r) { return r.json(); })
+  NasLoad.json("/api/v1/alerts?status=")
     .then(function(alerts) {
       if (!alerts) alerts = [];
       var counts = { critical: 0, warning: 0, info: 0, resolved: 0 };
@@ -527,11 +537,11 @@ function statusClassForAlert(status) {
 function loadAlerts() {
   var status = document.getElementById("alerts-filter-status") ? document.getElementById("alerts-filter-status").value : "open";
   var qs = status ? ("?status=" + encodeURIComponent(status)) : "";
-  fetch("/api/v1/alerts" + qs)
-    .then(function(r) { return r.json(); })
+  NasLoad.json("/api/v1/alerts" + qs)
     .then(function(alerts) {
       var tbody = document.getElementById("alerts-body");
       if (!tbody) return;
+      tableLoaded("alerts-body", status);
       if (!alerts || alerts.length === 0) {
         tbody.innerHTML = '<tr><td colspan="6" class="log-empty">No alerts for this filter.</td></tr>';
         return;
@@ -571,10 +581,7 @@ function loadAlerts() {
       }
       tbody.innerHTML = html;
     })
-    .catch(function() {
-      var tbody = document.getElementById("alerts-body");
-      if (tbody) tbody.innerHTML = '<tr><td colspan="6" class="log-empty">Failed to load alerts.</td></tr>';
-    });
+    .catch(function() { tableFailed("alerts-body", status, "Could not load alerts."); });
 }
 
 function postAlertAction(id, action, payload, successMsg) {
@@ -618,7 +625,10 @@ function loadAlertEvents(id, title) {
   if (!panel) return;
   panel.innerHTML = "Loading timeline...";
   fetch("/api/v1/alerts/" + id + "/events?limit=50")
-    .then(function(r) { return r.json(); })
+    .then(function(r) {
+      if (!r.ok) throw new Error("HTTP " + r.status);
+      return r.json();
+    })
     .then(function(events) {
       if (!events || events.length === 0) {
         panel.innerHTML = "No timeline events for alert #" + id + ".";
@@ -667,19 +677,13 @@ function loadIncidentTimeline() {
   var qs = "?from=" + encodeURIComponent(range.from) + "&to=" + encodeURIComponent(range.to) + "&points=400";
   if (sev) qs += "&severity=" + encodeURIComponent(sev);
 
-  fetch("/api/v1/incidents/timeline" + qs)
-    .then(function(r) {
-      if (!r.ok) return r.json().then(function(e) { throw new Error(e.error || "Failed to load timeline"); });
-      return r.json();
-    })
+  NasLoad.json("/api/v1/incidents/timeline" + qs)
     .then(function(data) {
+      tableLoaded("timeline-body", rangeKey + sev);
       renderIncidentTimelineTable(data.events || []);
       renderIncidentTimelineChart(data.system_metrics || [], data.avg_disk_temp || []);
     })
-    .catch(function(e) {
-      var tbody = document.getElementById("timeline-body");
-      if (tbody) tbody.innerHTML = '<tr><td colspan="6" class="log-empty">' + escapeHtml(e.message || "Failed to load timeline") + '</td></tr>';
-    });
+    .catch(function(e) { tableFailed("timeline-body", rangeKey + sev, "Could not load the timeline: " + e.message); });
 }
 
 function renderIncidentTimelineTable(events) {
@@ -780,19 +784,13 @@ function urgencyClass(u) {
 }
 
 function loadSmartTrends() {
-  fetch("/api/v1/smart/trends")
-    .then(function(r) {
-      if (!r.ok) return r.json().then(function(e) { throw new Error(e.error || "Failed to load trends"); });
-      return r.json();
-    })
+  NasLoad.json("/api/v1/smart/trends")
     .then(function(data) {
+      tableLoaded("smart-trends-body", "");
       renderSmartTrendTable(data.drives || []);
       renderParityTrend(data.parity || null);
     })
-    .catch(function(e) {
-      var tbody = document.getElementById("smart-trends-body");
-      if (tbody) tbody.innerHTML = '<tr><td colspan="6" class="log-empty">' + escapeHtml(e.message || "Failed to load trends") + '</td></tr>';
-    });
+    .catch(function(e) { tableFailed("smart-trends-body", "", "Could not load trends: " + e.message); });
 }
 
 function renderSmartTrendTable(drives) {
@@ -838,10 +836,10 @@ function renderParityTrend(parity) {
 
 /* ========== Notification History ========== */
 function loadNotificationLog() {
-  fetch("/api/v1/notifications/log")
-    .then(function(r) { return r.json(); })
+  NasLoad.json("/api/v1/notifications/log")
     .then(function(entries) {
       var tbody = document.getElementById("log-body");
+      tableLoaded("log-body", "");
       if (!entries || entries.length === 0) {
         tbody.innerHTML = '<tr><td colspan="6" class="log-empty">No notifications sent yet.</td></tr>';
         return;
@@ -865,9 +863,7 @@ function loadNotificationLog() {
       }
       tbody.innerHTML = html;
     })
-    .catch(function() {
-      document.getElementById("log-body").innerHTML = '<tr><td colspan="6" class="log-empty">Failed to load log.</td></tr>';
-    });
+    .catch(function() { tableFailed("log-body", "", "Could not load the log."); });
 }
 
 /* ========== Test Notification ========== */
@@ -908,13 +904,17 @@ function sendTestNotification() {
 }
 
 /* ========== Init ========== */
+function loadEverything() {
+  loadAlertSummary();
+  loadAlerts();
+  loadIncidentTimeline();
+  loadSmartTrends();
+  loadNotificationLog();
+}
 applyLayout();
 initDragDrop();
-loadAlertSummary();
-loadAlerts();
-loadIncidentTimeline();
-loadSmartTrends();
-loadNotificationLog();
+loadEverything();
+NasLoad.onRetry(loadEverything);
 setInterval(loadAlerts, 60000);
 setInterval(loadAlertSummary, 60000);
 setInterval(loadIncidentTimeline, 60000);

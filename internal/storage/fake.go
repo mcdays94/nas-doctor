@@ -29,8 +29,8 @@ type FakeStore struct {
 	// Notification log entries.
 	notificationLog []NotificationLogEntry
 
-	// Notification dedup state: "fingerprint|routeKey" → sentAt.
-	notificationState map[string]time.Time
+	// Notification dedup state: routeKey → fingerprint → last state.
+	notificationState map[string]map[string]NotificationState
 
 	// Alert state.
 	alerts      []AlertRecord
@@ -48,7 +48,8 @@ type FakeStore struct {
 
 	// LifecycleStore test hooks.
 	VacuumCalled bool    // observable by tests
-	DBSizeMB     float64 // simulated DB file size for GetDBStats/PruneToSizeMB
+	DBSizeMB     float64 // simulated DB file size
+	DBFreeMB     float64 // simulated empty pages inside the file, until Vacuum
 	BackupCalls  int     // number of CreateBackup invocations
 
 	// Orphaned findings: findings whose snapshot ID doesn't match any snapshot.
@@ -96,7 +97,7 @@ type diskUsageRow struct {
 func NewFakeStore() *FakeStore {
 	return &FakeStore{
 		config:             make(map[string]string),
-		notificationState:  make(map[string]time.Time),
+		notificationState:  make(map[string]map[string]NotificationState),
 		findingsByCategory: make(map[string][]internal.Finding),
 	}
 }
@@ -806,22 +807,45 @@ func (f *FakeStore) CanSendNotification(fingerprint, routeKey string, cooldown t
 	}
 	f.mu.RLock()
 	defer f.mu.RUnlock()
-	key := fingerprint + "|" + routeKey
-	lastSent, ok := f.notificationState[key]
+	last, ok := f.notificationState[routeKey][fingerprint]
 	if !ok {
 		return true, nil
 	}
-	return now.Sub(lastSent) >= cooldown, nil
+	return now.Sub(last.SentAt) >= cooldown, nil
 }
 
-func (f *FakeStore) SaveNotificationState(fingerprint, routeKey, _ string, sentAt time.Time) error {
+func (f *FakeStore) SaveNotificationState(fingerprint, routeKey, status string, sentAt time.Time) error {
 	if fingerprint == "" || routeKey == "" {
 		return nil
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	key := fingerprint + "|" + routeKey
-	f.notificationState[key] = sentAt
+	if f.notificationState[routeKey] == nil {
+		f.notificationState[routeKey] = map[string]NotificationState{}
+	}
+	f.notificationState[routeKey][fingerprint] = NotificationState{SentAt: sentAt, Cleared: status == NotificationCleared}
+	return nil
+}
+
+func (f *FakeStore) NotificationStates(routeKey string) (map[string]NotificationState, error) {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	out := map[string]NotificationState{}
+	for fingerprint, state := range f.notificationState[routeKey] {
+		out[fingerprint] = state
+	}
+	return out, nil
+}
+
+func (f *FakeStore) MarkNotificationsCleared(routeKey string, fingerprints []string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, fp := range fingerprints {
+		if state, ok := f.notificationState[routeKey][fp]; ok {
+			state.Cleared = true
+			f.notificationState[routeKey][fp] = state
+		}
+	}
 	return nil
 }
 
@@ -1023,33 +1047,43 @@ func (f *FakeStore) PruneOrphanedFindings() (int, error) {
 	return n, nil
 }
 
-// PruneToSizeMB removes the oldest snapshots until the simulated DB size is
-// at or below targetMB.
+// PruneToSizeMB removes the oldest snapshots until the simulated data fits
+// targetMB. Like SQLite, it leaves empty pages behind until Vacuum runs.
 func (f *FakeStore) PruneToSizeMB(targetMB float64) (int, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if f.DBSizeMB <= targetMB || len(f.snapshots) == 0 {
+	used := f.DBSizeMB - f.DBFreeMB
+	if used <= targetMB || len(f.snapshots) == 0 {
 		return 0, nil
 	}
 	sort.Slice(f.snapshots, func(i, j int) bool {
 		return f.snapshots[i].Timestamp.Before(f.snapshots[j].Timestamp)
 	})
-	perSnapshot := f.DBSizeMB / float64(len(f.snapshots))
+	perSnapshot := used / float64(len(f.snapshots))
 	pruned := 0
-	for f.DBSizeMB > targetMB && len(f.snapshots) > 0 {
+	for f.DBSizeMB-f.DBFreeMB > targetMB && len(f.snapshots) > 0 {
 		f.snapshots = f.snapshots[1:]
-		f.DBSizeMB -= perSnapshot
+		f.DBFreeMB += perSnapshot
 		pruned++
 	}
 	return pruned, nil
 }
 
-// Vacuum records that vacuum was called.
+// Vacuum records the call and drops the simulated empty pages.
 func (f *FakeStore) Vacuum() error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.VacuumCalled = true
+	f.DBSizeMB -= f.DBFreeMB
+	f.DBFreeMB = 0
 	return nil
+}
+
+// Size returns the simulated database size.
+func (f *FakeStore) Size() (DBSize, error) {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	return DBSize{FileMB: f.DBSizeMB, UsedMB: f.DBSizeMB - f.DBFreeMB}, nil
 }
 
 // GetDBStats returns statistics about the in-memory store contents.

@@ -1,6 +1,7 @@
 package collector
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -10,38 +11,125 @@ import (
 	"github.com/mcdays94/nas-doctor/internal"
 )
 
+// dfColumns is the layout parseDFOutput reads. GNU df prints it on request.
+// BusyBox df, which the image ships, refuses and has a layout of its own.
+const dfColumns = "source,fstype,size,used,avail,pcent,target"
+
+// unreadMounts is the error of collectDisks when it read some mounts but not
+// all. The disks it returns with it are good.
+type unreadMounts []internal.UnreadMount
+
+func (u unreadMounts) Error() string {
+	names := make([]string, len(u))
+	for i, m := range u {
+		names[i] = m.MountPoint + " (" + m.Reason + ")"
+	}
+	return "could not read the free space of " + strings.Join(names, ", ")
+}
+
+// add appends a mount, by the name it has on the host. Mounts that never
+// show up as disks are left out.
+func (u unreadMounts) add(mount, reason string) unreadMounts {
+	if !strings.HasPrefix(mount, "/") || isVirtualMount(mount) || isContainerRootOrBind("", mount) {
+		return u
+	}
+	if path, ok := strings.CutPrefix(mount, "/host/"); ok {
+		mount = "/" + path
+	}
+	for _, m := range u {
+		if m.MountPoint == mount {
+			return u
+		}
+	}
+	return append(u, internal.UnreadMount{MountPoint: mount, Reason: reason})
+}
+
 func collectDisks() ([]internal.DiskInfo, error) {
-	out, err := execCmd("df", "-h", "--output=source,fstype,size,used,avail,pcent,target")
+	var disks []internal.DiskInfo
+	table, gnu, unread, err := readDiskSpace()
 	if err != nil {
+		return nil, err
+	}
+	if !gnu {
+		disks = parseDFSimple(table)
+	} else {
+		disks = parseDFOutput(table)
+		// If running inside Docker, merge host mount disks with df disks.
+		// Host mounts override df entries for the same real mount point,
+		// but df entries for volumes not bind-mounted (e.g. /volume2 on
+		// Synology when only /volume1 is mapped) are preserved.
+		if hostDisks := hostMountDisks(table); len(hostDisks) > 0 {
+			merged := make(map[string]internal.DiskInfo)
+			// Start with df-detected disks (keyed by real mount point)
+			for _, d := range disks {
+				merged[d.MountPoint] = d
+			}
+			// Host-mount disks override and add new entries
+			for _, d := range hostDisks {
+				merged[d.MountPoint] = d
+			}
+			disks = make([]internal.DiskInfo, 0, len(merged))
+			for _, d := range merged {
+				disks = append(disks, d)
+			}
+		}
+	}
+	disks = dedupSameFilesystemMounts(disks)
+	if len(unread) > 0 {
+		return disks, unread
+	}
+	return disks, nil
+}
+
+// readDiskSpace returns a df table, in the layout of dfColumns when gnu is
+// true, and the mounts missing from it.
+func readDiskSpace() (table string, gnu bool, unread unreadMounts, err error) {
+	if anyMountWaiting() { // df would hang on it too
+		table, unread, err = statEachMount()
+		return table, true, unread, err
+	}
+	gnu = true
+	out, err := execCmd("df", "-h", "--output="+dfColumns)
+	table, unread = splitDFErrors(out)
+	if err != nil && !errors.Is(err, errTimedOut) && !isDFTable(table) {
+		gnu = false
 		out, err = execCmd("df", "-h")
-		if err != nil {
-			return nil, err
-		}
-		return dedupSameFilesystemMounts(parseDFSimple(out)), nil
+		table, unread = splitDFErrors(out)
 	}
-	disks := parseDFOutput(out)
+	if errors.Is(err, errTimedOut) {
+		table, unread, err = statEachMount()
+		return table, true, unread, err
+	}
+	// df lists every mount it can read, and then fails because of the ones
+	// it can't.
+	if err != nil && !isDFTable(table) {
+		return "", false, nil, err
+	}
+	return table, gnu, unread, nil
+}
 
-	// If running inside Docker, merge host mount disks with df disks.
-	// Host mounts override df entries for the same real mount point,
-	// but df entries for volumes not bind-mounted (e.g. /volume2 on
-	// Synology when only /volume1 is mapped) are preserved.
-	if hostDisks := collectHostMountDisks(); len(hostDisks) > 0 {
-		merged := make(map[string]internal.DiskInfo)
-		// Start with df-detected disks (keyed by real mount point)
-		for _, d := range disks {
-			merged[d.MountPoint] = d
+// splitDFErrors separates df's table from its complaints, which look like
+// "df: /mnt/remotes/nas: Host is down". GNU df quotes names with spaces.
+func splitDFErrors(out string) (string, unreadMounts) {
+	var table []string
+	var unread unreadMounts
+	for _, line := range strings.Split(out, "\n") {
+		complaint, ok := strings.CutPrefix(line, "df: ")
+		if !ok {
+			table = append(table, line)
+			continue
 		}
-		// Host-mount disks override and add new entries
-		for _, d := range hostDisks {
-			merged[d.MountPoint] = d
-		}
-		disks = make([]internal.DiskInfo, 0, len(merged))
-		for _, d := range merged {
-			disks = append(disks, d)
+		if i := strings.LastIndex(complaint, ": "); i > 0 {
+			unread = unread.add(strings.Trim(complaint[:i], "'"), complaint[i+2:])
 		}
 	}
+	return strings.Join(table, "\n"), unread
+}
 
-	return dedupSameFilesystemMounts(disks), nil
+// isDFTable tells a table from df's help text. The header has a "Use%".
+func isDFTable(out string) bool {
+	header, _, _ := strings.Cut(out, "\n")
+	return strings.Contains(header, "%")
 }
 
 // dedupSameFilesystemMounts collapses entries that report the same
@@ -124,7 +212,7 @@ func preferUserStoragePath(a, b internal.DiskInfo) bool {
 
 // isUserStorageMount reports whether a mount path is a "real" user
 // storage location worth highlighting in the dashboard. The patterns
-// match the same prefixes collectHostMountDisks uses to decide what
+// match the same prefixes hostMountDisks uses to decide what
 // host bind mounts to surface, kept in sync deliberately.
 func isUserStorageMount(mount string) bool {
 	return strings.HasPrefix(mount, "/volume") ||
@@ -133,16 +221,11 @@ func isUserStorageMount(mount string) bool {
 		strings.HasPrefix(mount, "/mnt/user")
 }
 
-// collectHostMountDisks reads disk info from the host's /mnt via the bind mount at /host/mnt.
+// hostMountDisks reads the host's disks, bind-mounted under /host, from df's
+// table.
 // On Unraid, disks are at /mnt/disk1, /mnt/disk2, etc.
 // On TrueNAS, ZFS datasets are at /mnt/poolname/dataset (e.g. /mnt/apps, /mnt/media).
-func collectHostMountDisks() []internal.DiskInfo {
-	// Check if /host/mnt exists (bind-mounted from host)
-	out, err := execCmd("df", "-h", "--output=source,fstype,size,used,avail,pcent,target")
-	if err != nil {
-		return nil
-	}
-
+func hostMountDisks(out string) []internal.DiskInfo {
 	var disks []internal.DiskInfo
 	lines := joinWrappedDFLines(strings.Split(out, "\n"))
 	for i, line := range lines {
@@ -333,7 +416,7 @@ func isVirtualFS(device string) bool {
 // at least 5 fields (size, used, available, percent, mount-point).
 // Concatenating those two lines produces 6+ fields, which is exactly
 // what `parseDFSimple` already expects, and 7 fields when there's an
-// fstype column (`parseDFOutput` / `collectHostMountDisks`).
+// fstype column (`parseDFOutput` / `hostMountDisks`).
 func joinWrappedDFLines(lines []string) []string {
 	out := make([]string, 0, len(lines))
 	for i := 0; i < len(lines); i++ {

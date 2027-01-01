@@ -144,7 +144,7 @@ body.theme-clean .sort-pill.active{color:rgba(0,0,0,0.7);background:rgba(0,0,0,0
 <script>
 fetch("/api/v1/status").then(function(r){return r.json()}).then(function(d){if(d.hostname)document.title="NAS Doctor — "+d.hostname;}).catch(function(){});
 (function() {
-  var snapshot = null, sparklines = null, processHistory = null, expandedIdx = -1, processHours = 24;
+  var snapshot = null, snapshotFailed = false, sparklines = null, processHistory = null, expandedIdx = -1, processHours = 24;
   function esc(s) { var d = document.createElement("div"); d.textContent = s || ""; return d.innerHTML; }
 
   /* ── Backblaze thresholds (mirrors backblaze_thresholds.go) ── */
@@ -204,7 +204,10 @@ fetch("/api/v1/status").then(function(r){return r.json()}).then(function(d){if(d
   function render() {
     var app = document.getElementById("app");
     var smart = (snapshot && snapshot.smart) ? snapshot.smart : [];
-    if (!smart.length) { app.innerHTML = '<div class="loading">No SMART data available. Run a scan first.</div>'; return; }
+    if (!smart.length) {
+      app.innerHTML = '<div class="loading">' + (snapshotFailed ? 'The drive data could not be loaded.' : 'No SMART data available. Run a scan first.') + '</div>';
+      return;
+    }
     var sorted = smart.slice().sort(function(a,b){ return healthScore(a) - healthScore(b); });
     var h = "";
     // Summary
@@ -581,7 +584,7 @@ fetch("/api/v1/status").then(function(r){return r.json()}).then(function(d){if(d
     h+='<div class="forecast-grid">';
     var vols=capacityForecast.volumes;
     // Sort: critical first, then warning, then ok
-    vols.sort(function(a,b){var o={critical:0,warning:1,ok:2};return(o[a.urgency]||9)-(o[b.urgency]||9);});
+    vols.sort(function(a,b){var o={critical:1,warning:2,ok:3};return(o[a.urgency]||9)-(o[b.urgency]||9);});
     for(var i=0;i<vols.length;i++){
       var v=vols[i];
       var pct=Math.min(v.current_pct,100);
@@ -616,15 +619,15 @@ fetch("/api/v1/status").then(function(r){return r.json()}).then(function(d){if(d
   }
 
   Promise.all([
-    fetch("/api/v1/snapshot/latest").then(function(r){return r.json()}).catch(function(){return null}),
-    fetch("/api/v1/sparklines").then(function(r){return r.json()}).catch(function(){return null}),
-    fetch("/api/v1/capacity-forecast").then(function(r){return r.json()}).catch(function(){return null}),
-    fetch("/api/v1/history/processes?hours=" + processHours).then(function(r){return r.json()}).catch(function(){return null})
+    NasLoad.json("/api/v1/snapshot/latest", {missing: true}).catch(function(){snapshotFailed = true; return null}),
+    NasLoad.json("/api/v1/sparklines").catch(function(){return null}),
+    NasLoad.json("/api/v1/capacity-forecast").catch(function(){return null}),
+    NasLoad.json("/api/v1/history/processes?hours=" + processHours).catch(function(){return null})
   ]).then(function(r){ snapshot=r[0]; sparklines=r[1]; capacityForecast=r[2]; processHistory=r[3]; render(); initStatsSortBar(); });
 
   window._loadProcessRange = function(hours) {
-    processHours = hours;
-    fetch("/api/v1/history/processes?hours=" + hours).then(function(r){return r.json()}).then(function(data) {
+    NasLoad.json("/api/v1/history/processes?hours=" + hours).then(function(data) {
+      processHours = hours;
       processHistory = data;
       var section = document.getElementById("process-history");
       if (section) {

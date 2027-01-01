@@ -9,7 +9,7 @@
   <Support>https://github.com/mcdays94/nas-doctor/issues</Support>
   <Project>https://github.com/mcdays94/nas-doctor</Project>
   <Overview>
-NAS Doctor is a local diagnostic and monitoring tool for your NAS. It runs periodic health checks — analyzing SMART data, disk usage, Docker containers, GPU, network, kernel logs, temperatures, ZFS pools, UPS power, and Unraid parity — then presents findings in a beautiful web dashboard with actionable recommendations backed by Backblaze failure rate data.
+NAS Doctor is a local diagnostic and monitoring tool for your NAS. It runs periodic health checks — analyzing SMART data, disk usage, Docker containers, GPU, network, kernel logs, temperatures, UPS power, and Unraid parity — then presents findings in a beautiful web dashboard with actionable recommendations backed by Backblaze failure rate data.
 
 Features:
 - 20+ diagnostic rules with automatic root-cause correlation
@@ -19,7 +19,7 @@ Features:
 - Full stats page with trend charts and process CPU history
 - GPU monitoring (NVIDIA, Intel, AMD)
 - Speed test scheduling (Ookla CLI)
-- ZFS pool health (vdev tree, scrub/resilver, ARC stats)
+- ZFS pool health (coming: vdev tree, scrub/resilver, ARC stats)
 - UPS / power monitoring (NUT and apcupsd)
 - NAS OS update check (notifies when behind latest stable)
 - Parity check speed trend analysis (Unraid)

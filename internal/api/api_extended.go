@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -593,7 +594,8 @@ func (s *Server) RegisterExtendedRoutes(r chi.Router) {
 // ---------- Settings handlers ----------
 
 // handleGetSettings returns the current settings: the stored blob with
-// defaults filled in for anything it does not mention.
+// defaults filled in for anything it does not mention, and a placeholder
+// where a secret is stored (secrets.go).
 // GET /api/v1/settings
 func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 	settings, err := s.loadSettings()
@@ -605,7 +607,7 @@ func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "settings unavailable: " + err.Error()})
 		return
 	}
-	writeJSON(w, http.StatusOK, settingsForResponse(settings))
+	writeJSON(w, http.StatusOK, s.settingsForClient(settings, provenVia(r, settings) != ""))
 }
 
 // settingsForResponse normalises a settings value for JSON output: slices
@@ -886,9 +888,21 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "settings unavailable: " + err.Error()})
 		return
 	}
-	settings, err := mergeSettingsPatch(current, body)
+	// The request is merged onto what the client was shown, placeholders
+	// and all, and the secrets are put back afterwards. A secret that the
+	// request leaves out is then checked the same way as one it sends
+	// back: it stays with the address it was saved for (secrets.go).
+	vault := s.vaultFor(current)
+	settings, err := mergeSettingsPatch(vault.hideSecrets(current), body)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	// Whether this request shows that it holds the key: by presenting it,
+	// through a session, or by carrying it in the settings it saves.
+	knowsKey := provenVia(r, current) != "" || (settings.APIKey != "" && !isPlaceholder(settings.APIKey))
+	if err := eachSecret(&settings, vault.restore); err != nil {
+		writeSecretError(w, err)
 		return
 	}
 
@@ -1128,16 +1142,17 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Keep the browser that made the change signed in. It was allowed to
-	// make it (the instance was open, or it held the key or a session),
-	// and without this its own save would bounce it to the sign-in page:
-	// when it sets or replaces the key, and when it turns sign-in on.
+	// Keep the browser that made the change signed in, or its own save
+	// would bounce it to the sign-in page: when it sets or replaces the
+	// key, and when it turns sign-in on. Only a browser that knows the key,
+	// though. Until sign-in is on anyone may turn it on, and that must not
+	// earn them a session made from a key they have never seen.
 	switch {
 	case settings.accessMode() != accessSignIn:
 		if current.accessMode() == accessSignIn {
 			clearSessionCookie(w, r)
 		}
-	case settings.APIKey != current.APIKey || current.accessMode() != accessSignIn:
+	case knowsKey && (settings.APIKey != current.APIKey || current.accessMode() != accessSignIn):
 		setSessionCookie(w, r, settings.APIKey, settings.sessionLifetime())
 	}
 
@@ -1181,7 +1196,7 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	writeJSON(w, http.StatusOK, settingsForResponse(settings))
+	writeJSON(w, http.StatusOK, s.settingsForClient(settings, knowsKey))
 }
 
 // clampRetention returns def when v is unset (zero or negative), min when
@@ -1230,7 +1245,7 @@ func (s *Server) handleFleetStatus(w http.ResponseWriter, r *http.Request) {
 	// The status feed is what the fleet page renders; it has no use for
 	// the credentials used to poll each peer. Returning the full server
 	// record handed every peer's API key and auth headers to any reader.
-	// The editable list (with credentials) is GET /api/v1/fleet/servers.
+	// The editable list is GET /api/v1/fleet/servers.
 	statuses := s.fleet.GetStatuses()
 	out := make([]internal.RemoteServerStatus, len(statuses))
 	for i, st := range statuses {
@@ -1241,13 +1256,14 @@ func (s *Server) handleFleetStatus(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out)
 }
 
-// handleFleetServers returns the configured remote servers.
+// handleFleetServers returns the configured remote servers, with a
+// placeholder for each key and header value (secrets.go).
 func (s *Server) handleFleetServers(w http.ResponseWriter, r *http.Request) {
 	if s.fleet == nil {
 		writeJSON(w, http.StatusOK, []internal.RemoteServer{})
 		return
 	}
-	writeJSON(w, http.StatusOK, s.fleet.GetServers())
+	writeJSON(w, http.StatusOK, s.fleetForClient(s.fleet.GetServers()))
 }
 
 // handleFleetUpdateServers replaces the list of remote servers.
@@ -1272,9 +1288,19 @@ func (s *Server) handleFleetUpdateServers(w http.ResponseWriter, r *http.Request
 
 	// Persist in settings
 	if _, err := s.updateSettings(func(st *Settings) error {
+		vault := s.vaultFor(*st)
+		for i := range servers {
+			if err := eachServerSecret(&servers[i], vault.restore); err != nil {
+				return err
+			}
+		}
 		st.Fleet = servers
 		return nil
 	}); err != nil {
+		if errors.As(err, new(errStoredSecret)) {
+			writeSecretError(w, err)
+			return
+		}
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to save: " + err.Error()})
 		return
 	}
@@ -1285,7 +1311,7 @@ func (s *Server) handleFleetUpdateServers(w http.ResponseWriter, r *http.Request
 		go s.fleet.PollAll() // poll immediately
 	}
 
-	writeJSON(w, http.StatusOK, servers)
+	writeJSON(w, http.StatusOK, s.fleetForClient(servers))
 }
 
 // handleDismissFinding adds a finding title to the dismissed list.
@@ -1549,6 +1575,14 @@ func (s *Server) handleTestWebhook(w http.ResponseWriter, r *http.Request) {
 	wh := payload.WebhookConfig
 	if wh.URL == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "webhook url is required"})
+		return
+	}
+	vault, err := s.storedVault()
+	if err == nil {
+		err = eachWebhookSecret(&wh, vault.restore)
+	}
+	if err != nil {
+		writeSecretError(w, err)
 		return
 	}
 	// Force enabled for the test
@@ -2040,6 +2074,14 @@ func (s *Server) handleTestServiceCheck(w http.ResponseWriter, r *http.Request) 
 
 	if err := normalizeServiceCheckConfig(&cfg); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	vault, err := s.storedVault()
+	if err == nil {
+		err = eachCheckSecret(&cfg, vault.restore)
+	}
+	if err != nil {
+		writeSecretError(w, err)
 		return
 	}
 
@@ -2849,6 +2891,17 @@ func (s *Server) handleTestFleetServer(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "URL is required"})
 		return
 	}
+	// The form sends placeholders for what is already stored.
+	srv := internal.RemoteServer{Name: req.URL, URL: req.URL, APIKey: req.APIKey, Headers: req.Headers}
+	vault, err := s.storedVault()
+	if err == nil {
+		err = eachServerSecret(&srv, vault.restore)
+	}
+	if err != nil {
+		writeSecretError(w, err)
+		return
+	}
+	req.APIKey, req.Headers = srv.APIKey, srv.Headers
 	baseURL := strings.TrimRight(req.URL, "/")
 	client := &http.Client{Timeout: 10 * time.Second}
 
@@ -2942,6 +2995,14 @@ func (s *Server) handleTestKubernetes(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid request"})
 		return
 	}
+	vault, err := s.storedVault()
+	if err == nil {
+		err = vault.restore(kubernetesSecret(&req.Token, req.URL))
+	}
+	if err != nil {
+		writeSecretError(w, err)
+		return
+	}
 	cfg := collector.KubeConfig{Enabled: true, URL: req.URL, Token: req.Token, InCluster: req.InCluster}
 	result := collector.CollectKubernetes(cfg)
 	if result == nil || !result.Connected {
@@ -2977,6 +3038,14 @@ func (s *Server) handleTestProxmox(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.URL == "" || req.TokenID == "" || req.Secret == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "URL, token ID, and secret are required"})
+		return
+	}
+	vault, err := s.storedVault()
+	if err == nil {
+		err = vault.restore(proxmoxSecret(&req.Secret, req.URL))
+	}
+	if err != nil {
+		writeSecretError(w, err)
 		return
 	}
 	cfg := collector.ProxmoxConfig{Enabled: true, URL: req.URL, TokenID: req.TokenID, Secret: req.Secret}

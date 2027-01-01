@@ -60,6 +60,10 @@ type Snapshot struct {
 	Services   []ServiceCheckResult `json:"service_checks,omitempty"`
 	Findings   []Finding            `json:"findings"`
 
+	// UnreadMounts are missing from Disks because their free space could
+	// not be read.
+	UnreadMounts []UnreadMount `json:"unread_mounts,omitempty"`
+
 	// SMARTStandbyDevices lists devices that were in standby during this
 	// scan's SMART collect pass (i.e. `-n standby` skipped them). The
 	// scheduler's StaleSMARTChecker (issue #238) uses this list to
@@ -380,6 +384,13 @@ type DiskInfo struct {
 	UsedGB     float64 `json:"used_gb"`
 	FreeGB     float64 `json:"free_gb"`
 	UsedPct    float64 `json:"used_percent"`
+}
+
+// UnreadMount is a mount that did not say how full it is, like a network
+// share whose server is off.
+type UnreadMount struct {
+	MountPoint string `json:"mount_point"`
+	Reason     string `json:"reason"` // "Host is down", "no answer"
 }
 
 // ---------- SMART ----------

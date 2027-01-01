@@ -21,6 +21,7 @@ func Analyze(snap *internal.Snapshot) []internal.Finding {
 	findings = append(findings, analyzeMemory(snap.System)...)
 	findings = append(findings, analyzeIOWait(snap.System)...)
 	findings = append(findings, analyzeDiskSpace(snap.Disks)...)
+	findings = append(findings, analyzeUnreadMounts(snap.UnreadMounts)...)
 	findings = append(findings, analyzeStorageMounts(snap)...)
 	findings = append(findings, analyzeDocker(snap.Docker)...)
 	findings = append(findings, analyzeNetwork(snap.Network)...)
@@ -464,6 +465,26 @@ func analyzeDiskSpace(disks []internal.DiskInfo) []internal.Finding {
 	return findings
 }
 
+// analyzeUnreadMounts names the mounts whose free space is unknown. They are
+// missing from the dashboard, which would otherwise look like all is well.
+func analyzeUnreadMounts(mounts []internal.UnreadMount) []internal.Finding {
+	var findings []internal.Finding
+	for _, m := range mounts {
+		findings = append(findings, internal.Finding{
+			Severity:    internal.SeverityWarning,
+			Category:    internal.CategoryDisk,
+			Title:       "Free Space Unknown: " + m.MountPoint,
+			Description: fmt.Sprintf("%s did not say how full it is. That is usual for a network share whose server is off, or for a drive that was unplugged without unmounting it.", m.MountPoint),
+			Evidence:    []string{"Reason: " + m.Reason},
+			Impact:      "You will not be warned when it fills up, and apps that use it may hang or fail.",
+			Action:      "Check that the server or drive behind it is on and mounted. If it is, restart the NAS Doctor container, which can hold on to the old connection.",
+			Priority:    "short-term",
+			Cost:        "Free",
+		})
+	}
+	return findings
+}
+
 // analyzeStorageMounts surfaces missing-bind-mount configuration
 // errors that produce a misleading dashboard. Issue #300: a Synology
 // DSM container that follows part of the Synology section of the
@@ -493,6 +514,11 @@ func analyzeStorageMounts(snap *internal.Snapshot) []internal.Finding {
 	for _, d := range snap.Disks {
 		if strings.HasPrefix(d.MountPoint, "/volume") {
 			return nil // at least one volume is bind-mounted; user is set up
+		}
+	}
+	for _, m := range snap.UnreadMounts {
+		if strings.HasPrefix(m.MountPoint, "/volume") {
+			return nil // mounted, but not answering
 		}
 	}
 	// Build evidence that names the bind mounts we DID see, so the
@@ -591,7 +617,7 @@ func analyzeDocker(docker internal.DockerInfo) []internal.Finding {
 			Title:       fmt.Sprintf("%d Stopped Containers", exitedCount),
 			Description: fmt.Sprintf("%d containers are in exited/dead state. These may be failed or unused.", exitedCount),
 			Impact:      "Wasted disk space, potential confusion in management",
-			Action:      "Review stopped containers. Remove ones that aren't needed: docker container prune",
+			Action:      "Review the stopped containers and remove the ones you no longer need one at a time, on your NAS's Docker page or with docker rm NAME. Commands that clean up all of them also delete the ones you stopped on purpose.",
 			Priority:    "medium-term",
 		})
 	}
@@ -783,7 +809,7 @@ func analyzeParity(parity *internal.ParityInfo) []internal.Finding {
 				Description: fmt.Sprintf("Parity check on %s found %d errors (action: %s).", check.Date, check.Errors, check.Action),
 				Evidence:    []string{fmt.Sprintf("Errors: %d, Duration: %ds, Speed: %.0f MB/s", check.Errors, check.Duration, check.SpeedMBs)},
 				Impact:      "Parity data is inconsistent. Array protection is compromised.",
-				Action:      "Run a correcting parity check. Investigate which drive has bad data.",
+				Action:      "Check the SMART health and the cables of every disk first. Run a correcting parity check only once they are all fine: with a failing disk, it can write bad data over good parity.",
 				Priority:    "immediate",
 			})
 		}
@@ -1160,8 +1186,10 @@ func analyzeUPS(ups *internal.UPSInfo) []internal.Finding {
 		})
 	}
 
-	// Low battery
-	if ups.LowBattery || (ups.OnBattery && ups.BatteryPct < 20) {
+	// Low battery. Right after an outage the UPS still reports one while it
+	// recharges; that is the next rule's business, not a reason to shut down.
+	recharging := !ups.OnBattery && ups.BatteryPct > 0 && ups.BatteryPct < 80
+	if (ups.LowBattery && !recharging) || (ups.OnBattery && ups.BatteryPct < 20) {
 		findings = append(findings, internal.Finding{
 			Severity:    internal.SeverityCritical,
 			Category:    internal.CategoryUPS,
@@ -1175,7 +1203,7 @@ func analyzeUPS(ups *internal.UPSInfo) []internal.Finding {
 	}
 
 	// Battery not holding charge while on mains
-	if !ups.OnBattery && ups.BatteryPct > 0 && ups.BatteryPct < 80 {
+	if recharging {
 		findings = append(findings, internal.Finding{
 			Severity:    internal.SeverityWarning,
 			Category:    internal.CategoryUPS,
@@ -1189,8 +1217,8 @@ func analyzeUPS(ups *internal.UPSInfo) []internal.Finding {
 		})
 	}
 
-	// Replace battery flag
-	if strings.Contains(ups.Status, "RB") {
+	// Replace battery flag: RB from NUT, REPLACEBATT from apcupsd
+	if strings.Contains(ups.Status, "RB") || strings.Contains(ups.Status, "REPLACEBATT") {
 		findings = append(findings, internal.Finding{
 			Severity:    internal.SeverityWarning,
 			Category:    internal.CategoryUPS,

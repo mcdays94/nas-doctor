@@ -42,11 +42,12 @@ body{display:flex;align-items:center;justify-content:center}
 (function(){
   try{var t=localStorage.getItem("nas-doctor-theme");if(t)document.body.classList.add("theme-"+t);}catch(e){}
 
-  // Only ever continue to a path on this origin.
+  // Only ever continue to a path on this origin. Asking the browser also
+  // covers the tabs it drops and the backslashes it reads as slashes.
   function nextPath(){
     var n=new URLSearchParams(location.search).get("next")||"/";
-    if(n.charAt(0)!=="/"||n.charAt(1)==="/"||n.charAt(1)==="\\"||n.indexOf("/login")===0)return"/";
-    return n;
+    try{if(n.charAt(0)!=="/"||new URL(n,location.href).origin!==location.origin)return"/";}catch(e){return"/";}
+    return n.indexOf("/login")===0?"/":n;
   }
   var form=document.getElementById("signin-form");
   var input=document.getElementById("api-key");

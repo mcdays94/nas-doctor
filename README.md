@@ -27,7 +27,7 @@
 
 ![NAS Doctor Dashboard](screenshots/midnight-top.jpg)
 
-NAS Doctor runs periodic health checks on your server — analyzing SMART data, disk usage, Docker containers, GPU, network speed, process CPU, kernel logs, temperatures, ZFS pools, UPS power, and Unraid parity — then surfaces findings with clear severity ratings, root-cause correlation, and actionable recommendations backed by Backblaze failure rate data.
+NAS Doctor runs periodic health checks on your server — analyzing SMART data, disk usage, Docker containers, GPU, network speed, process CPU, kernel logs, temperatures, UPS power, and Unraid parity — then surfaces findings with clear severity ratings, root-cause correlation, and actionable recommendations backed by Backblaze failure rate data.
 
 ---
 
@@ -61,7 +61,7 @@ NAS Doctor runs periodic health checks on your server — analyzing SMART data, 
 - **Disk Space**: Usage per mount point with color-coded thresholds
 - **System**: CPU, memory, load average, I/O wait, uptime, platform detection, **CPU package temperature**, **mainboard temperature** (auto-detected via `/sys/class/hwmon`; rendered as colour-coded gauges in the dashboard header alongside CPU/Mem/I/O; gracefully hidden when no sensors are exposed, e.g. on Synology DSM)
 - **Docker**: Container listing with status and uptime
-- **ZFS Pool Health**: Pool state, vdev tree, scrub/resilver status, ARC hit rate, fragmentation, dataset listing with compression ratios
+- **ZFS Pool Health** (coming): Pool state, vdev tree, scrub/resilver status, ARC hit rate, fragmentation, dataset listing with compression ratios. The Docker image can't read ZFS yet, because it doesn't include the `zpool` and `zfs` tools
 - **UPS / Power**: Battery level, load, runtime, wattage via NUT or apcupsd (local or remote) — with critical alerts for on-battery and low-battery events
 - **Network**: Interface speed negotiation, state, MTU
 - **Logs**: Filtered dmesg and syslog errors (ATA errors, I/O errors, medium errors)
@@ -80,7 +80,7 @@ NAS Doctor runs periodic health checks on your server — analyzing SMART data, 
 - No SSD cache + high I/O wait + Docker containers → **I/O starvation**
 - Pending sectors + reallocated sectors → **Failing drive media**
 - Reallocated sectors at Backblaze 12.0x failure rate → **Replace immediately**
-- ZFS pool DEGRADED with REMOVED vdev → **No redundancy, replace disk**
+- ZFS pool DEGRADED with REMOVED vdev → **No redundancy, replace disk** (coming, with ZFS support in the Docker image)
 - UPS on battery with low runtime → **Initiate graceful shutdown**
 - OS significantly out of date → **Security vulnerability risk**
 - And more...
@@ -296,7 +296,8 @@ Dropdown-driven notification builder with full granularity — no YAML, no compl
 - **5 one-click presets**: Critical alerts, Disk health watch, Service uptime, Power protection, Storage warnings
 - **Quiet Hours** — suppress notifications during a daily time window (alerts still recorded)
 - **Maintenance Windows** — scheduled suppression periods per hostname
-- **Default Cooldown** — global deduplication window per rule
+- **Repeats** — a problem that stays open is repeated once a day, in one message with everything else still open
+- **Default Cooldown** — how long to wait before sending a problem that cleared and came back. Each rule can set its own
 
 ### API Key Authentication
 
@@ -312,7 +313,7 @@ NAS Doctor is open by default. You can set an API key, and separately choose whe
 
 - **Generate/Copy/Revoke** the key from Settings — key format `nd-{hex}`. Other NAS Doctor instances, scripts and Prometheus send it as `Authorization: Bearer <key>` (or `?api_key=<key>`)
 - **Upgrading changes nothing.** An install that already had an API key stays in the middle column, which is exactly how it behaved before sign-in existed, so nobody is met by a sign-in page they did not ask for. Its dashboard shows a dismissible notice that sign-in is available
-- **Turning sign-in on** is a switch in Settings. Before anything changes it shows you the key, lists what has been connecting without it (a Prometheus scrape, a script, NAS Doctor embedded in another dashboard) and asks you to confirm the key is saved. The browser you do it from stays signed in. A new install that sets its first key gets the same step, with the option to keep the dashboard open
+- **Turning sign-in on** is a switch in Settings. Before anything changes it asks for a key that was set earlier, or shows you one that was just made, lists what has been connecting without it (a Prometheus scrape, a script, NAS Doctor embedded in another dashboard) and asks you to confirm the key is saved. The browser you do it from stays signed in. A new install that sets its first key gets the same step, with the option to keep the dashboard open
 - **Stay signed in for** 1 day up to "until I sign out" (default: 1 year). The period counts from a browser's last visit, so one you use regularly is not asked again. Replacing or revoking the key signs every browser out
 - **Skip sign-in on the local network** (optional, off by default) lets requests from a private or loopback address in without the key. NAS Doctor errs on the side of asking: a visitor that a proxy reports as coming from a public address is asked to sign in, and where visitor addresses are hidden from NAS Doctor (some Docker bridge setups show every visitor as the bridge gateway; a proxy that sends no `X-Forwarded-For`) nobody is treated as local. Settings shows how your own browser is seen. Requests must also be addressed to a name NAS Doctor knows as its own (an IP address, a name that only exists on private networks such as `tower` or `tower.local`, or the name in use when the option was switched on), so that another website cannot pose as a local visitor. Leave the option off if NAS Doctor is reachable from the internet through a proxy that does not pass on visitor addresses
 - **Prometheus** needs the key once sign-in is on:
@@ -329,6 +330,7 @@ NAS Doctor is open by default. You can set an API key, and separately choose whe
   docker exec nas-doctor /app/nas-doctor -show-api-key
   docker exec nas-doctor /app/nas-doctor -reset-api-key
   ```
+- **Saved secrets stay on the server** (from v0.11.1). Tokens, webhook addresses, request headers and the keys of other instances are never sent back once saved, with or without sign-in. Settings shows a placeholder; leave it as it is to keep what is saved, or type a new value. A saved secret is only sent to the server it was saved for, so changing an address means entering the secret again. NAS Doctor's own key is shown only to a browser or script that already holds it
 - **Other sites.** A web page on another origin can read monitoring data through your browser while sign-in is off (`GET` on `/metrics` and on `/api/v1/*` other than settings, fleet and backups), as it always could. It can no longer read settings or change anything, and with sign-in on it gets nothing. Scripts and other servers are unaffected
 - Fleet test validates end-to-end with API key before saving
 
@@ -517,7 +519,7 @@ Then open `http://your-truenas-ip:8060`.
 > - **Privileged mode is required** for SMART access
 > - **Mount `/dev:/dev:ro`** for SMART device access and **`/sys:/sys:ro`** for GPU telemetry
 > - **`/dev/dri`** device passthrough enables Intel iGPU monitoring (usage, temperature, power)
-> - ZFS pool health, scrub status, ARC hit rate, and dataset listing work automatically
+> - ZFS pools are not monitored yet: the image doesn't include the `zpool` and `zfs` tools. Until it does, rely on TrueNAS's own pool alerts
 > - Mount `/mnt` to see all pool/dataset storage usage
 > - TrueNAS version is detected from `/etc/version` or `/etc/os-release` — no API auth needed
 > - Parity analysis is Unraid-specific and will be skipped automatically
@@ -704,7 +706,7 @@ All configurable from the web UI at `/settings`, organized with a sticky section
 | `/api/v1/history/processes` | GET | Process CPU/memory history (query: `?hours=N`) |
 | `/api/v1/history/containers` | GET | Container stats history (query: `?hours=N`) |
 | `/api/v1/history/gpu` | GET | GPU metrics history (query: `?hours=N`) |
-| `/api/v1/settings` | GET/PUT | Read/write application settings. PUT merges: objects are merged key by key, arrays and scalars replace, and anything the request leaves out keeps its value |
+| `/api/v1/settings` | GET/PUT | Read/write application settings. PUT merges: objects are merged key by key, arrays and scalars replace, and anything the request leaves out keeps its value. From v0.11.1, saved secrets are returned as `nd-stored-…` placeholders; sending one back keeps the saved value |
 | `/api/v1/settings/test-webhook` | POST | Send test notification to a webhook |
 | `/api/v1/settings/chart-range` | PUT | Save the dashboard chart range (1, 24 or 168 hours) |
 | `/api/v1/settings/section-order` | PUT | Save the dashboard section layout |
@@ -797,7 +799,7 @@ nasdoctor_ups_input_voltage / _output_voltage / _load_percent
 nasdoctor_ups_runtime_minutes / _wattage_watts / _temperature_celsius
 nasdoctor_ups_on_battery / _low_battery
 
-# ZFS (labels: pool for pools, dataset+pool for datasets)
+# ZFS (no data from the Docker image yet; labels: pool for pools, dataset+pool for datasets)
 nasdoctor_zfs_pool_healthy / _used_bytes / _total_bytes / _used_percent
 nasdoctor_zfs_pool_fragmentation_percent / _scan_percent / _scan_errors
 nasdoctor_zfs_pool_read_errors / _write_errors / _checksum_errors
@@ -865,7 +867,7 @@ nasdoctor_collection_duration_seconds / _last_collection_timestamp
 |---|---|---|
 | **Unraid** | ✅ Tested | Parity analysis, array status, disk labels, OS update check; dogfooded daily |
 | **Synology DSM** | ⚠️ Community tested | `/volume<#>` detection, `/dev/mapper/cachedev_*` support, SMART health parsing |
-| **TrueNAS SCALE** | ⚠️ Untested | ZFS pool health support built-in, but not yet validated on real hardware |
+| **TrueNAS SCALE** | ⚠️ Untested | ZFS pool health is coming, the image can't read pools yet |
 | **Proxmox VE** | ⚠️ Community tested | PVE REST API integration with cluster + node + VM/LXC views; dogfooded as a fleet peer |
 | **Kubernetes** (k3s / k8s) | ⚠️ Community tested | In-cluster auto-detection, ServiceAccount + ClusterRole auth; tested on k3s |
 | **QNAP QTS** | ⚠️ Untested | Should work via Container Station |

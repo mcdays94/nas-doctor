@@ -632,6 +632,22 @@ func writeCSS(b *strings.Builder) {
 	b.WriteString(".report-toolbar .btn-back:hover { border-style: dashed; color: var(--cf-text); background: var(--cf-bg-hover); }\n")
 	b.WriteString(".page-container { padding-top: 70px; }\n") // offset for fixed toolbar
 
+	// ── Narrow screens — the A4 preview is wider than a phone, and
+	// centring it put its left edge out of reach ──
+	b.WriteString("@media screen and (max-width: 800px) {\n")
+	b.WriteString("  .page-container { padding: 56px 0 0; gap: 12px; }\n")
+	b.WriteString("  .page { width: 100%; min-height: 0; padding: 32px 20px; }\n")
+	b.WriteString("  .cover h1 { overflow-wrap: anywhere; }\n")
+	b.WriteString("  .cover-meta, .stats-grid { grid-template-columns: 1fr 1fr; }\n")
+	b.WriteString("  .cover-meta { gap: 18px 24px; }\n")
+	b.WriteString("  .sparks svg { max-width: 100%; }\n")
+	b.WriteString("  .table-wrap { overflow-x: auto; }\n")
+	b.WriteString("  .table-wrap table { min-width: 560px; }\n")
+	b.WriteString("  .report-toolbar { padding: 8px 16px; }\n")
+	b.WriteString("  .report-toolbar-title, .report-toolbar-sub { display: none; }\n")
+	b.WriteString("  .report-toolbar .btn-back, .report-toolbar .btn-print { white-space: nowrap; }\n")
+	b.WriteString("}\n")
+
 	// ── Print rules — reproduce the on-screen A4 preview exactly ──
 	// @page margin is 0 — the .page div handles all spacing.
 	// Every background forced with !important so the PDF looks identical.
@@ -850,7 +866,7 @@ func writeSystemOverview(b *strings.Builder, snap *internal.Snapshot, sparks Rep
 			memData[i] = p.MemPercent
 			ioData[i] = p.IOWait
 		}
-		b.WriteString("  <div style=\"display:flex;gap:16px;margin-bottom:16px;flex-wrap:wrap\">\n")
+		b.WriteString("  <div class=\"sparks\" style=\"display:flex;gap:16px;margin-bottom:16px;flex-wrap:wrap\">\n")
 		b.WriteString("    <div style=\"flex:1;min-width:140px\">\n")
 		b.WriteString("      <div style=\"font-size:8pt;color:var(--cf-text-muted);margin-bottom:2px\">CPU History</div>\n")
 		b.WriteString("      " + svgSparkline(cpuData, 200, 40, "#0072f5") + "\n")
@@ -1736,7 +1752,7 @@ func writeSpeedTest(b *strings.Builder, snap *internal.Snapshot) {
 	r := snap.SpeedTest.Latest
 	b.WriteString("<div class=\"section\">\n")
 	b.WriteString("  <h2 class=\"section-heading\">Network Speed Test</h2>\n")
-	b.WriteString("  <div class=\"stats-grid\" style=\"grid-template-columns: repeat(4, 1fr);\">\n")
+	b.WriteString("  <div class=\"stats-grid\">\n")
 	writeStatCard(b, fmt.Sprintf("%.0f Mbps", r.DownloadMbps), "Download", "")
 	writeStatCard(b, fmt.Sprintf("%.0f Mbps", r.UploadMbps), "Upload", "")
 	writeStatCard(b, fmt.Sprintf("%.1f ms", r.LatencyMs), "Latency", "")

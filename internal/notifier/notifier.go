@@ -13,6 +13,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"sort"
 	"strings"
 	"time"
 
@@ -59,12 +60,13 @@ func (n *Notifier) NotifyFindings(findings []internal.Finding, hostname string) 
 	}
 }
 
-// NotifyWebhook sends the given findings to a single webhook target.
-// The findings are sent as-is; caller is responsible for severity filtering.
+// NotifyWebhook sends the given findings to a single webhook target, worst
+// first. The caller is responsible for severity filtering.
 func (n *Notifier) NotifyWebhook(wh internal.WebhookConfig, findings []internal.Finding, hostname string) error {
 	if !wh.Enabled || len(findings) == 0 {
 		return nil
 	}
+	findings = worstFirst(findings)
 
 	var err error
 	switch strings.ToLower(wh.Type) {
@@ -134,16 +136,16 @@ func (n *Notifier) sendDiscord(wh internal.WebhookConfig, findings []internal.Fi
 		Timestamp:   time.Now().UTC().Format(time.RFC3339),
 	}
 
-	// Add top findings as fields (max 10)
-	for i, f := range findings {
-		if i >= 10 {
-			break
-		}
+	shown, more := firstFindings(findings, 10)
+	for _, f := range shown {
 		embed.Fields = append(embed.Fields, discordField{
 			Name:   fmt.Sprintf("%s %s", severityEmoji(f.Severity), f.Title),
 			Value:  truncate(f.Description, 200),
 			Inline: false,
 		})
+	}
+	if more != "" {
+		embed.Fields = append(embed.Fields, discordField{Name: more, Value: seeAll})
 	}
 
 	payload := discordPayload{Embeds: []discordEmbed{embed}}
@@ -181,16 +183,20 @@ func (n *Notifier) sendSlack(wh internal.WebhookConfig, findings []internal.Find
 		},
 	})
 
-	for i, f := range findings {
-		if i >= 8 {
-			break
-		}
+	shown, more := firstFindings(findings, 8)
+	for _, f := range shown {
 		blocks = append(blocks, slackBlock{
 			Type: "section",
 			Text: &slackText{
 				Type: "mrkdwn",
 				Text: fmt.Sprintf("%s *%s*\n%s", severityEmoji(f.Severity), f.Title, truncate(f.Description, 200)),
 			},
+		})
+	}
+	if more != "" {
+		blocks = append(blocks, slackBlock{
+			Type: "section",
+			Text: &slackText{Type: "mrkdwn", Text: fmt.Sprintf("*%s*\n%s", more, seeAll)},
 		})
 	}
 
@@ -219,11 +225,12 @@ func (n *Notifier) sendGotify(wh internal.WebhookConfig, findings []internal.Fin
 	}
 
 	var msg strings.Builder
-	for i, f := range findings {
-		if i >= 10 {
-			break
-		}
+	shown, more := firstFindings(findings, 10)
+	for _, f := range shown {
 		msg.WriteString(fmt.Sprintf("%s %s\n  %s\n\n", severityEmoji(f.Severity), f.Title, truncate(f.Description, 150)))
+	}
+	if more != "" {
+		msg.WriteString(more + "\n  " + seeAll + "\n")
 	}
 
 	payload := gotifyPayload{
@@ -247,11 +254,12 @@ func (n *Notifier) sendNtfy(wh internal.WebhookConfig, findings []internal.Findi
 	}
 
 	var body strings.Builder
-	for i, f := range findings {
-		if i >= 10 {
-			break
-		}
+	shown, more := firstFindings(findings, 10)
+	for _, f := range shown {
 		body.WriteString(fmt.Sprintf("%s %s: %s\n", severityEmoji(f.Severity), f.Title, truncate(f.Description, 100)))
+	}
+	if more != "" {
+		body.WriteString(more + ". " + seeAll + "\n")
 	}
 
 	req, err := http.NewRequest("POST", wh.URL, strings.NewReader(body.String()))
@@ -460,6 +468,52 @@ func redactURLError(err error) error {
 		return fmt.Errorf("%s request failed: %w", strings.ToLower(uerr.Op), uerr.Err)
 	}
 	return err
+}
+
+// seeAll follows the line that says how many findings did not fit.
+const seeAll = "Open NAS Doctor to see them all."
+
+// firstFindings returns as many findings as fit in a message and, if there are
+// more, a line saying how many were left out, such as
+// "…and 26 more (3 critical, 23 info)".
+func firstFindings(findings []internal.Finding, limit int) (shown []internal.Finding, more string) {
+	if len(findings) <= limit {
+		return findings, ""
+	}
+	rest := findings[limit:]
+	critical, warnings, infos := countBySeverity(rest)
+	var parts []string
+	if critical > 0 {
+		parts = append(parts, fmt.Sprintf("%d critical", critical))
+	}
+	if warnings == 1 {
+		parts = append(parts, "1 warning")
+	} else if warnings > 1 {
+		parts = append(parts, fmt.Sprintf("%d warnings", warnings))
+	}
+	if infos > 0 {
+		parts = append(parts, fmt.Sprintf("%d info", infos))
+	}
+	more = fmt.Sprintf("…and %d more", len(rest))
+	if len(parts) > 0 {
+		more += " (" + strings.Join(parts, ", ") + ")"
+	}
+	return findings[:limit], more
+}
+
+// worstFirst returns the findings in order of severity, leaving the caller's
+// slice alone. Messages have room for the first few only.
+func worstFirst(findings []internal.Finding) []internal.Finding {
+	rank := map[internal.Severity]int{
+		internal.SeverityCritical: 3,
+		internal.SeverityWarning:  2,
+		internal.SeverityInfo:     1,
+	}
+	sorted := append([]internal.Finding(nil), findings...)
+	sort.SliceStable(sorted, func(i, j int) bool {
+		return rank[sorted[i].Severity] > rank[sorted[j].Severity]
+	})
+	return sorted
 }
 
 func countBySeverity(findings []internal.Finding) (critical, warnings, infos int) {

@@ -123,6 +123,10 @@ type Server struct {
 	// settingsMu serialises every read-modify-write of the persisted
 	// settings blob. See settings_store.go.
 	settingsMu sync.Mutex
+	// secretKey is what placeholders for stored secrets are derived from.
+	// See secrets.go.
+	secretKeyOnce sync.Once
+	secretKey     []byte
 	// loginLimiter throttles failed sign-in attempts. See auth.go.
 	loginLimiter loginLimiter
 	// keyless remembers what uses this instance without the API key, so

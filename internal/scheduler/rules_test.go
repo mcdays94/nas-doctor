@@ -1,6 +1,7 @@
 package scheduler
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/mcdays94/nas-doctor/internal"
@@ -148,5 +149,39 @@ func TestEvaluateRule_ProcessCategory(t *testing.T) {
 	}
 	if findings[0].Category != internal.CategorySystem {
 		t.Errorf("expected category %q, got %q", internal.CategorySystem, findings[0].Category)
+	}
+}
+
+// TestEvalSMART_ZeroMeansAny: the "Disk health" preset saves a limit of 0,
+// and the form says "0 = any". A limit of 0 used to switch the rule off, so
+// the preset never alerted on reallocated sectors.
+func TestEvalSMART_ZeroMeansAny(t *testing.T) {
+	bad := internal.SMARTInfo{Device: "/dev/sdb", Serial: "BAD1", HealthPassed: true, Reallocated: 5000, Pending: 3, UDMACRC: 1, PowerOnHours: 50000}
+	clean := internal.SMARTInfo{Device: "/dev/sdc", Serial: "OK1", HealthPassed: true, PowerOnHours: 50000}
+	snap := &internal.Snapshot{SMART: []internal.SMARTInfo{bad, clean}}
+
+	for _, cond := range []string{"reallocated_above", "pending_above", "crc_above"} {
+		for _, value := range []string{"0", ""} {
+			rule := internal.NotificationRule{Enabled: true, Category: "smart", Condition: cond, Value: value}
+			got := evaluateRule(rule, snap)
+			if len(got) != 1 {
+				t.Errorf("%s with value %q: %d findings, want 1 (only the drive with errors)", cond, value, len(got))
+				continue
+			}
+			if !strings.Contains(got[0].Title, bad.Device) {
+				t.Errorf("%s with value %q: wrong drive: %q", cond, value, got[0].Title)
+			}
+		}
+		rule := internal.NotificationRule{Enabled: true, Category: "smart", Condition: cond, Value: "5000"}
+		if got := evaluateRule(rule, snap); len(got) != 0 {
+			t.Errorf("%s above 5000: %d findings, want 0 (5000 is not above 5000)", cond, len(got))
+		}
+	}
+
+	// Drive age has no "any": without a number of hours there is nothing to
+	// compare with.
+	rule := internal.NotificationRule{Enabled: true, Category: "smart", Condition: "power_hours_above", Value: "0"}
+	if got := evaluateRule(rule, snap); len(got) != 0 {
+		t.Errorf("power_hours_above with 0: %d findings, want 0", len(got))
 	}
 }

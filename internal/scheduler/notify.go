@@ -245,7 +245,8 @@ func filterByCategoryAndSeverity(cat, cond, target string, findings []internal.F
 }
 
 // applyCooldownAndSuppression filters a set of findings through dedup,
-// alert suppression, and cooldown checks. Mirrors scheduler.applyCooldown.
+// alert suppression, and cooldown checks. It has no daily reminder; see
+// Scheduler.toSend for what the app does.
 func (nd *NotificationDispatcher) applyCooldownAndSuppression(
 	findings []internal.Finding,
 	routeKey string,

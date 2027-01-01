@@ -224,52 +224,93 @@ func TestRunRetention_SizeBasedPruning(t *testing.T) {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Test 8: Vacuum runs after age-based pruning
+// Test 8: Vacuum runs only when a fifth of the file is empty
 // ─────────────────────────────────────────────────────────────────────────────
 
-func TestRunRetention_VacuumAfterPruning(t *testing.T) {
-	store := storage.NewFakeStore()
-	store.AddNotificationLogEntry(storage.NotificationLogEntry{
-		ID: 1, CreatedAt: time.Now().Add(-60 * 24 * time.Hour),
-	})
+func TestRunRetention_VacuumNeedsAFifthOfTheFile(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		freeMB float64
+		want   bool
+	}{
+		{"nothing empty", 0, false},
+		{"a little empty", 15, false},
+		{"a fifth empty", 20, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := storage.NewFakeStore()
+			store.DBSizeMB = 100
+			store.DBFreeMB = tc.freeMB
+			// Something to prune, which used to be enough to rewrite the file.
+			store.AddNotificationLogEntry(storage.NotificationLogEntry{
+				ID: 1, CreatedAt: time.Now().Add(-60 * 24 * time.Hour),
+			})
 
-	rm := NewRetentionManager(store, store, discardLogger())
-	cfg := defaultCfg()
-	cfg.NotificationMaxAge = 30 * 24 * time.Hour
+			rm := NewRetentionManager(store, store, discardLogger())
+			result := rm.RunRetention(defaultCfg())
 
-	result := rm.RunRetention(cfg)
-
-	if !result.Vacuumed {
-		t.Fatal("expected vacuum to run after pruning")
+			if result.NotificationsPruned != 1 {
+				t.Fatalf("expected 1 notification pruned, got %d", result.NotificationsPruned)
+			}
+			if result.Vacuumed != tc.want || store.VacuumCalled != tc.want {
+				t.Fatalf("vacuumed = %v (store called: %v), want %v", result.Vacuumed, store.VacuumCalled, tc.want)
+			}
+		})
 	}
-	if !store.VacuumCalled {
-		t.Fatal("expected FakeStore.Vacuum() to be called")
+}
+
+func TestRunRetention_VacuumAtMostOnceAWeek(t *testing.T) {
+	store := storage.NewFakeStore()
+	rm := NewRetentionManager(store, store, discardLogger())
+
+	store.DBSizeMB, store.DBFreeMB = 100, 50
+	if !rm.RunRetention(defaultCfg()).Vacuumed {
+		t.Fatal("expected the first vacuum to run")
+	}
+
+	store.DBSizeMB, store.DBFreeMB = 100, 50
+	if rm.RunRetention(defaultCfg()).Vacuumed {
+		t.Fatal("expected no second vacuum within a week")
+	}
+
+	rm.lastVacuum = time.Now().Add(-8 * 24 * time.Hour)
+	if !rm.RunRetention(defaultCfg()).Vacuumed {
+		t.Fatal("expected a vacuum again after a week")
 	}
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Test 9: Vacuum skipped when size-based pruning occurred
+// Test 9: The size cap leaves the vacuum to the rule above
 // ─────────────────────────────────────────────────────────────────────────────
 
-func TestRunRetention_VacuumSkippedAfterSizePruning(t *testing.T) {
-	store := storage.NewFakeStore()
-	store.DBSizeMB = 600
+func TestRunRetention_SizeCapVacuumsOnlyAfterALargeCleanUp(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		mb   float64
+		want bool
+	}{
+		{"just over the cap", 510, false},
+		{"far over the cap", 700, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := storage.NewFakeStore()
+			store.DBSizeMB = tc.mb
+			for i := 0; i < 20; i++ {
+				_ = store.SaveSnapshot(makeSnapshot(fmt.Sprintf("snap-%02d", i), time.Duration(i)*time.Minute))
+			}
 
-	for i := 0; i < 20; i++ {
-		_ = store.SaveSnapshot(makeSnapshot(fmt.Sprintf("snap-%02d", i), time.Duration(i)*time.Minute))
-	}
+			rm := NewRetentionManager(store, store, discardLogger())
+			cfg := defaultCfg()
+			cfg.MaxDBSizeMB = 500
+			result := rm.RunRetention(cfg)
 
-	rm := NewRetentionManager(store, store, discardLogger())
-	cfg := defaultCfg()
-	cfg.MaxDBSizeMB = 500
-
-	result := rm.RunRetention(cfg)
-
-	if result.Vacuumed {
-		t.Fatal("expected vacuum NOT to run after size-based pruning")
-	}
-	if result.SizePruned == 0 {
-		t.Fatal("expected size-based pruning to occur")
+			if result.SizePruned == 0 {
+				t.Fatal("expected size-based pruning to occur")
+			}
+			if result.Vacuumed != tc.want {
+				t.Fatalf("vacuumed = %v, want %v", result.Vacuumed, tc.want)
+			}
+		})
 	}
 }
 
@@ -302,6 +343,7 @@ func TestRunRetention_CombinedAllOperations(t *testing.T) {
 	})
 
 	store.AddOrphanedFindings(3)
+	store.DBSizeMB, store.DBFreeMB = 100, 30
 
 	rm := NewRetentionManager(store, store, discardLogger())
 	cfg := RetentionManagerConfig{

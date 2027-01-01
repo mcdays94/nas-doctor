@@ -11,6 +11,7 @@ import (
 	"bufio"
 	"os"
 	"os/exec"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -313,21 +314,11 @@ func parseApcaccess(output string) *internal.UPSInfo {
 
 	// Status
 	info.Status = strings.TrimSpace(vals["STATUS"])
-	switch info.Status {
-	case "ONLINE":
-		info.StatusHuman = "Online"
-	case "ONBATT":
-		info.StatusHuman = "On Battery"
-		info.OnBattery = true
-	case "LOWBATT":
-		info.StatusHuman = "Low Battery"
-		info.OnBattery = true
-		info.LowBattery = true
-	case "COMMLOST":
-		info.StatusHuman = "Communication Lost"
-	default:
-		info.StatusHuman = info.Status
-	}
+	info.StatusHuman = apcStatusToHuman(info.Status)
+	words := strings.Fields(info.Status)
+	info.LowBattery = slices.Contains(words, "LOWBATT")
+	info.OnBattery = slices.Contains(words, "ONBATT") ||
+		(info.LowBattery && !slices.Contains(words, "ONLINE"))
 
 	// Battery
 	info.BatteryPct = parseApcFloat(vals["BCHARGE"])
@@ -354,6 +345,40 @@ func parseApcaccess(output string) *internal.UPSInfo {
 	info.LastTransfer = strings.TrimSpace(vals["LASTXFER"])
 
 	return info
+}
+
+// apcStatusToHuman spells out apcupsd's STATUS. It is one or more words, such
+// as "ONBATT LOWBATT", or else COMMLOST or SHUTTING DOWN; see apcaccess(8).
+func apcStatusToHuman(status string) string {
+	if status == "SHUTTING DOWN" {
+		return "Shutting Down"
+	}
+	words := strings.Fields(status)
+	for i, w := range words {
+		switch w {
+		case "CAL":
+			words[i] = "Calibrating"
+		case "TRIM":
+			words[i] = "Trimming"
+		case "BOOST":
+			words[i] = "Boosting"
+		case "ONLINE":
+			words[i] = "Online"
+		case "ONBATT":
+			words[i] = "On Battery"
+		case "OVERLOAD":
+			words[i] = "Overloaded"
+		case "LOWBATT":
+			words[i] = "Low Battery"
+		case "REPLACEBATT":
+			words[i] = "Replace Battery"
+		case "NOBATT":
+			words[i] = "No Battery"
+		case "COMMLOST":
+			words[i] = "Communication Lost"
+		}
+	}
+	return strings.Join(words, ", ")
 }
 
 // parseApcFloat extracts a float from apcaccess values like "100.0 Percent" or "13.8 Volts".

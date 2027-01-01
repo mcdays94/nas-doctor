@@ -23,6 +23,7 @@
 .parity-stats{display:flex;gap:16px;flex:1;font-size:12px;color:var(--text2)}
 .parity-stats span{display:flex;align-items:center;gap:4px}
 .parity-stats .label{color:var(--text3);font-size:11px}
+@media(max-width:768px){.parity-header{flex-wrap:wrap}.parity-stats{flex-wrap:wrap;flex-basis:100%}}
 .parity-detail{display:none;padding:0 20px 20px;border-top:1px solid var(--border)}
 .parity-detail.open{display:block}
 .detail-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:12px;margin-top:12px}
@@ -134,7 +135,7 @@
 
     // Sort controls (between chart and cards)
     var sortBtns=[{f:"date",l:"Date"},{f:"duration",l:"Duration"},{f:"speed",l:"Speed"},{f:"errors",l:"Errors"},{f:"size",l:"Size"}];
-    var sortH='<div style="display:flex;gap:4px;align-items:center;padding:12px 0"><span style="font-size:11px;color:var(--text2);margin-right:4px">Sort by:</span>';
+    var sortH='<div style="display:flex;flex-wrap:wrap;gap:4px;align-items:center;padding:12px 0"><span style="font-size:11px;color:var(--text2);margin-right:4px">Sort by:</span>';
     for(var si=0;si<sortBtns.length;si++){
       var sb=sortBtns[si],active=_sortField===sb.f;
       var arrow=active?(_sortAsc?" \u2191":" \u2193"):"";
@@ -199,9 +200,8 @@
     document.getElementById("parity-list").innerHTML=h;
   }
 
-  fetch("/api/v1/snapshot/latest")
-    .then(function(r){return r.json()})
-    .then(function(snap){render(snap.parity||null);})
+  NasLoad.json("/api/v1/snapshot/latest",{missing:true})
+    .then(function(snap){render(snap&&snap.parity);})
     .catch(function(){
       document.getElementById("parity-list").innerHTML='<div style="padding:40px;text-align:center;color:var(--red)">Failed to load parity data</div>';
     });

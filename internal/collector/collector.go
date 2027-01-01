@@ -2,6 +2,7 @@
 package collector
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -138,6 +139,10 @@ func (c *Collector) Collect() (*internal.Snapshot, error) {
 	disks, err := collectDisks()
 	if err != nil {
 		c.logger.Warn("disk collection partial failure", "error", err)
+		var unread unreadMounts
+		if errors.As(err, &unread) {
+			snap.UnreadMounts = unread
+		}
 	}
 	snap.Disks = disks
 
