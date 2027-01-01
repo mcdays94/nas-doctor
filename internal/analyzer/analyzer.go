@@ -21,6 +21,7 @@ func Analyze(snap *internal.Snapshot) []internal.Finding {
 	findings = append(findings, analyzeMemory(snap.System)...)
 	findings = append(findings, analyzeIOWait(snap.System)...)
 	findings = append(findings, analyzeDiskSpace(snap.Disks)...)
+	findings = append(findings, analyzeUnreadMounts(snap.UnreadMounts)...)
 	findings = append(findings, analyzeStorageMounts(snap)...)
 	findings = append(findings, analyzeDocker(snap.Docker)...)
 	findings = append(findings, analyzeNetwork(snap.Network)...)
@@ -464,6 +465,26 @@ func analyzeDiskSpace(disks []internal.DiskInfo) []internal.Finding {
 	return findings
 }
 
+// analyzeUnreadMounts names the mounts whose free space is unknown. They are
+// missing from the dashboard, which would otherwise look like all is well.
+func analyzeUnreadMounts(mounts []internal.UnreadMount) []internal.Finding {
+	var findings []internal.Finding
+	for _, m := range mounts {
+		findings = append(findings, internal.Finding{
+			Severity:    internal.SeverityWarning,
+			Category:    internal.CategoryDisk,
+			Title:       "Free Space Unknown: " + m.MountPoint,
+			Description: fmt.Sprintf("%s did not say how full it is. That is usual for a network share whose server is off, or for a drive that was unplugged without unmounting it.", m.MountPoint),
+			Evidence:    []string{"Reason: " + m.Reason},
+			Impact:      "You will not be warned when it fills up, and apps that use it may hang or fail.",
+			Action:      "Check that the server or drive behind it is on and mounted. If it is, restart the NAS Doctor container, which can hold on to the old connection.",
+			Priority:    "short-term",
+			Cost:        "Free",
+		})
+	}
+	return findings
+}
+
 // analyzeStorageMounts surfaces missing-bind-mount configuration
 // errors that produce a misleading dashboard. Issue #300: a Synology
 // DSM container that follows part of the Synology section of the
@@ -493,6 +514,11 @@ func analyzeStorageMounts(snap *internal.Snapshot) []internal.Finding {
 	for _, d := range snap.Disks {
 		if strings.HasPrefix(d.MountPoint, "/volume") {
 			return nil // at least one volume is bind-mounted; user is set up
+		}
+	}
+	for _, m := range snap.UnreadMounts {
+		if strings.HasPrefix(m.MountPoint, "/volume") {
+			return nil // mounted, but not answering
 		}
 	}
 	// Build evidence that names the bind mounts we DID see, so the
