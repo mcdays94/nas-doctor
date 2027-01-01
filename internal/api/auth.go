@@ -167,14 +167,23 @@ const (
 	viaLocal   = "local"
 )
 
-// signedInVia reports how r satisfies sign-in, or "" if it does not.
-func signedInVia(r *http.Request, settings Settings) string {
+// provenVia reports how r shows that it holds the API key, whether or not
+// this instance asks for it, or "" if it does not.
+func provenVia(r *http.Request, settings Settings) string {
 	if requestHasKey(r, settings.APIKey) {
 		return viaKey
 	}
 	if c, err := r.Cookie(sessionCookieName); err == nil &&
 		validSessionToken(settings.APIKey, c.Value, time.Now(), settings.sessionLifetime()) {
 		return viaSession
+	}
+	return ""
+}
+
+// signedInVia reports how r satisfies sign-in, or "" if it does not.
+func signedInVia(r *http.Request, settings Settings) string {
+	if via := provenVia(r, settings); via != "" {
+		return via
 	}
 	if settings.Access.TrustLocalNetwork && describeClient(r, settings.Access.LocalHosts).Local {
 		return viaLocal
@@ -468,7 +477,9 @@ func clientIP(r *http.Request) string {
 	return host
 }
 
-// handleLogin exchanges the API key for a session cookie.
+// handleLogin exchanges the API key for a session cookie. It also does so
+// while sign-in is off: Settings asks for a key that was set earlier before
+// it turns sign-in on.
 // POST /api/v1/auth/login {"api_key":"..."}
 func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	settings, err := s.loadSettings()
@@ -476,7 +487,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "settings unavailable"})
 		return
 	}
-	if settings.accessMode() != accessSignIn {
+	if settings.accessMode() == accessOpen {
 		// Nothing to sign in to; let the page carry on to the dashboard.
 		writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "auth_required": false})
 		return

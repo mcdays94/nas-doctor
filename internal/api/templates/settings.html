@@ -1139,7 +1139,8 @@ function showToast(msg, type) {
   c.appendChild(t);
   // Multi-line toasts (Test-button diagnostics) need more read time.
   // Rough heuristic: 3s + ~1.2s per extra line, capped at 10s.
-  var lines = String(msg).split("\n").length;
+  // So do long single sentences, such as the reason a save was refused.
+  var lines = Math.max(String(msg).split("\n").length, Math.ceil(String(msg).length / 60));
   var hold = Math.min(3000 + Math.max(0, lines - 1) * 1200, 10000);
   setTimeout(function() {
     t.style.animation = "toast-out 0.25s ease forwards";
@@ -2038,6 +2039,7 @@ function loadSettings() {
       document.getElementById("backup-keep").value = bk.keep_count > 0 ? bk.keep_count : 4;
       setBackupIntervalUI(bk.interval_hours > 0 ? bk.interval_hours : 168);
       loadAccessStatus();
+      showStoredHints();
 
       settingsLoaded = true;
       setSettingsLoadState("ready");
@@ -2393,6 +2395,46 @@ function saveSettings() {
   }, SAVE_SETTINGS_DEBOUNCE_MS);
 }
 
+/* ---------- Saved secrets ----------
+   The server never sends a saved secret back. A placeholder stands in for
+   it, and sent back unchanged it means "keep the one you have". Anything
+   else typed into the field replaces it. See internal/api/secrets.go. */
+var STORED_MARK = "nd-stored-";
+var STORED_FIELDS = ["wh-url", "wh-secret", "sc-headers", "pve-secret", "k8s-token", "lf-headers", "fleet-apikey", "fleet-headers"];
+
+function isStored(v) { return String(v || "").indexOf(STORED_MARK) !== -1; }
+
+function storedHintHTML(id) {
+  return '<p class="access-hint"' + (id ? ' id="' + id + '"' : "") + '>Saved and hidden. Leave it as it is to keep it, or enter a new one.</p>';
+}
+
+/* showStoredHints says under each field that holds a placeholder what it is. */
+function showStoredHints() {
+  STORED_FIELDS.forEach(function(id) {
+    var el = document.getElementById(id);
+    if (!el) return;
+    var hint = document.getElementById(id + "-stored");
+    if (isStored(el.value)) {
+      if (!hint) el.insertAdjacentHTML("afterend", storedHintHTML(id + "-stored"));
+    } else if (hint) {
+      hint.remove();
+    }
+  });
+}
+document.addEventListener("input", showStoredHints);
+
+/* Select a placeholder as a whole, so that typing replaces it instead of
+   adding to it. The mouse-up of the same click would undo the selection. */
+var keepSelection = null;
+document.addEventListener("focusin", function(e) {
+  var t = e.target;
+  if (t && t.tagName === "INPUT" && !t.readOnly && isStored(t.value)) { t.select(); keepSelection = t; }
+});
+document.addEventListener("mouseup", function(e) {
+  if (keepSelection && e.target === keepSelection) e.preventDefault();
+  keepSelection = null;
+});
+
 /* ---------- Webhooks ---------- */
 function maskUrl(url) {
   if (!url) return "";
@@ -2400,9 +2442,11 @@ function maskUrl(url) {
     var u = new URL(url);
     var host = u.hostname;
     var path = u.pathname;
-    if (path.length > 12) path = path.substring(0, 12) + "...";
+    if (isStored(path)) path = "/\u2026";
+    else if (path.length > 12) path = path.substring(0, 12) + "...";
     return u.protocol + "//" + host + path;
   } catch(e) {
+    if (isStored(url)) return "Saved address";
     if (url.length > 40) return url.substring(0, 40) + "...";
     return url;
   }
@@ -2455,6 +2499,7 @@ function toggleWebhookForm() {
   document.getElementById("wh-secret").value = "";
   webhookHeaders = {};
   renderWebhookHeaders();
+  showStoredHints();
   form.classList.add("visible");
 }
 
@@ -2471,6 +2516,7 @@ function editWebhook(idx) {
   var hk = wh.headers || {};
   for (var k in hk) { if (Object.prototype.hasOwnProperty.call(hk, k)) webhookHeaders[k] = hk[k]; }
   renderWebhookHeaders();
+  showStoredHints();
   document.getElementById("webhook-form").classList.add("visible");
 }
 
@@ -2757,6 +2803,7 @@ function toggleServiceCheckForm() {
   setServiceCheckEnabledUI(true);
   populateInstanceSelector();
   onServiceTypeChange();
+  showStoredHints();
   form.classList.add("visible");
 }
 
@@ -2866,6 +2913,7 @@ function editServiceCheck(idx) {
   if (maxLossInputEdit) maxLossInputEdit.value = (sc.max_loss_pct != null) ? sc.max_loss_pct : "";
   setServiceCheckEnabledUI(sc.enabled !== false);
   onServiceTypeChange();
+  showStoredHints();
   document.getElementById("service-check-form").classList.add("visible");
 }
 
@@ -3518,6 +3566,7 @@ function toggleLogFwdForm() {
   document.getElementById("lf-labels").value = "";
   document.getElementById("lf-headers").value = "";
   onLogFwdTypeChange();
+  showStoredHints();
   f.classList.add("visible");
 }
 function editLogFwdDest(idx) {
@@ -3532,6 +3581,7 @@ function editLogFwdDest(idx) {
   var hdrs = []; for (var k in (d.headers||{})) hdrs.push(k + "=" + d.headers[k]);
   document.getElementById("lf-headers").value = hdrs.join(",");
   onLogFwdTypeChange();
+  showStoredHints();
   document.getElementById("logfwd-form").classList.add("visible");
 }
 function cancelLogFwdForm() { document.getElementById("logfwd-form").classList.remove("visible"); }
@@ -3657,6 +3707,7 @@ function toggleFleetForm() {
   document.getElementById("fleet-apikey").value = "";
   document.getElementById("fleet-headers").value = "";
   document.getElementById("fleet-test-result").textContent = "";
+  showStoredHints();
   form.classList.add("visible");
 }
 function editFleetServer(idx) {
@@ -3667,6 +3718,7 @@ function editFleetServer(idx) {
   document.getElementById("fleet-apikey").value = s.api_key || "";
   document.getElementById("fleet-headers").value = headersToText(s.headers);
   document.getElementById("fleet-test-result").textContent = "";
+  showStoredHints();
   document.getElementById("fleet-form").classList.add("visible");
 }
 function cancelFleetForm() {
@@ -3689,29 +3741,32 @@ function saveFleetServerForm() {
     fleetServers[editIdx] = server;
   } else {
     fleetServers.push(server);
-    // Auto-create an HTTP service check for the new fleet instance
-    var healthURL = url.replace(/\/+$/, "") + "/api/v1/health";
-    var newCheck = {
-      name: name + " (fleet)",
-      type: "http",
-      target: healthURL,
-      enabled: true,
-      interval_sec: 300,
-      timeout_sec: 10,
-      failure_threshold: 3,
-      failure_severity: "warning",
-      expected_status_min: 200,
-      expected_status_max: 200
-    };
-    if (headers) newCheck.headers = headers;
-    if (apikey) newCheck.headers = Object.assign(newCheck.headers || {}, {"Authorization": "Bearer " + apikey});
-    serviceChecks.push(newCheck);
-    renderServiceChecks();
-    showToast("Service check auto-created for " + name, "success");
   }
-  saveFleetServers();
-  saveSettings();
-  cancelFleetForm();
+  saveFleetServers(function() {
+    cancelFleetForm();
+    if (isNew) {
+      // Auto-create an HTTP service check for the new fleet instance
+      var healthURL = url.replace(/\/+$/, "") + "/api/v1/health";
+      var newCheck = {
+        name: name + " (fleet)",
+        type: "http",
+        target: healthURL,
+        enabled: true,
+        interval_sec: 300,
+        timeout_sec: 10,
+        failure_threshold: 3,
+        failure_severity: "warning",
+        expected_status_min: 200,
+        expected_status_max: 200
+      };
+      if (headers) newCheck.headers = headers;
+      if (apikey) newCheck.headers = Object.assign(newCheck.headers || {}, {"Authorization": "Bearer " + apikey});
+      serviceChecks.push(newCheck);
+      renderServiceChecks();
+      showToast("Service check auto-created for " + name, "success");
+    }
+    saveSettings();
+  });
 }
 function testFleetFromForm() {
   var url = document.getElementById("fleet-url").value.trim();
@@ -3772,19 +3827,28 @@ function removeFleetServer(idx) {
   saveFleetServers();
 }
 
-function saveFleetServers() {
+function saveFleetServers(done) {
   fetch("/api/v1/fleet/servers", {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(fleetServers)
   })
-  .then(function(r) { return r.json(); })
+  .then(function(r) {
+    return r.json().catch(function() { return {}; }).then(function(data) {
+      if (!r.ok) throw new Error(data.error || ("HTTP " + r.status));
+      return data;
+    });
+  })
   .then(function(data) {
     fleetServers = data;
     renderFleetList();
+    if (done) done();
     showToast("Fleet updated", "success");
   })
-  .catch(function(e) { showToast("Error: " + e.message, "error"); });
+  .catch(function(e) {
+    showToast("Error: " + e.message, "error");
+    loadFleetServers(); // show what is stored, not what was refused
+  });
 }
 
 /* ---------- Backup ---------- */
@@ -3912,6 +3976,7 @@ function renderWebhookHeaders() {
     html += '<button class="btn btn-danger btn-sm" onclick="removeWebhookHeader(\'' + escapeHtml(k).replace(/'/g, "\\'") + '\')" style="padding:3px 8px;font-size:11px">X</button>';
     html += '</div>';
   }
+  if (keys.some(function(k) { return isStored(webhookHeaders[k]); })) html += storedHintHTML();
   container.innerHTML = html;
 }
 
@@ -4375,8 +4440,17 @@ function addPreset(preset) {
   showToast("Added " + rules.length + " preset rule(s)", "success");
 }
 
-// Load snapshot for target dropdowns
+/* The API key itself is only sent to a browser that has shown it knows it:
+   by setting it, entering it or signing in with it. Elsewhere the field
+   holds a placeholder, which must not be shown or copied as if it were
+   the key. */
+function apiKeyHidden() {
+  if (!isStored(document.getElementById("api-key-display").value)) return false;
+  showToast("This key was saved earlier, so it stays hidden. The command below shows it.", "info");
+  return true;
+}
 function toggleAPIKeyVisibility() {
+  if (apiKeyHidden()) return;
   var el = document.getElementById("api-key-display");
   el.type = el.type === "password" ? "text" : "password";
 }
@@ -4407,6 +4481,7 @@ function generateAPIKey() {
 function copyAPIKey() {
   var el = document.getElementById("api-key-display");
   if (!el.value) { showToast("No API key to copy", "error"); return; }
+  if (apiKeyHidden()) return;
   // navigator.clipboard also requires a secure context; fall back to the
   // legacy execCommand('copy') path when it's unavailable. See issue #126.
   if (typeof navigator !== "undefined" && navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
@@ -4587,7 +4662,7 @@ function renderAccess() {
       : via === "key" ? "This request carried the key."
       : "This browser is signed in.");
   } else {
-    sd.textContent = "Off. Turn on to ask for the key before the dashboard, Settings, /metrics or any API endpoint is shown. You will see the key and what is affected before anything changes.";
+    sd.textContent = "Off. Turn on to ask for the key before the dashboard, Settings, /metrics or any API endpoint is shown. You will see what is affected before anything changes.";
   }
 
   var sel = document.getElementById("access-session-days");
@@ -4666,7 +4741,51 @@ function onSignInToggle() {
     saveSettingsImmediate();
     return;
   }
+  if (isStored(key)) { openKeyCheck(); return; }
   openAccessConfirm({ key: key, newKey: false });
+}
+
+/* openKeyCheck asks for a key that was set earlier before sign-in is turned
+   on, so that nobody is locked out by a key they no longer have. */
+function openKeyCheck() {
+  var box = document.getElementById("access-confirm");
+  box.innerHTML = "<h4>First, enter your API key</h4>" +
+    "<p>You will need it to sign in. If you no longer have it, the command above shows it, or Generate replaces it.</p>" +
+    "<form class=\"access-keyrow\" style=\"margin-top:12px\" onsubmit=\"checkKey(event)\">" +
+    "<input type=\"password\" id=\"access-check-key\" aria-label=\"API key\" autocomplete=\"current-password\" autocapitalize=\"off\" spellcheck=\"false\" required>" +
+    "<button class=\"btn btn-primary btn-sm\" type=\"submit\">Continue</button>" +
+    "<button class=\"btn btn-secondary btn-sm\" type=\"button\" onclick=\"closeAccessConfirm()\">Cancel</button></form>" +
+    "<p id=\"access-check-error\" role=\"alert\" style=\"color:var(--red);margin-top:8px\"></p>";
+  box.style.display = "";
+  document.getElementById("access-check-key").focus();
+  if (box.scrollIntoView) box.scrollIntoView({ block: "nearest" });
+}
+
+/* checkKey has the server confirm the key, which also signs this browser in
+   with it, and then carries on as for a key the page already knew. */
+function checkKey(e) {
+  e.preventDefault();
+  var input = document.getElementById("access-check-key");
+  var err = document.getElementById("access-check-error");
+  var key = input.value.trim();
+  err.textContent = "";
+  fetch("/api/v1/auth/login", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ api_key: key })
+  })
+  .then(function(r) {
+    return r.json().catch(function() { return {}; }).then(function(d) {
+      if (!r.ok) throw new Error(d.error || ("HTTP " + r.status));
+      document.getElementById("api-key-display").value = key;
+      openAccessConfirm({ key: key, newKey: false });
+    });
+  })
+  .catch(function(ex) {
+    var m = String(ex.message);
+    err.textContent = m.charAt(0).toUpperCase() + m.slice(1) + ".";
+    input.select();
+  });
 }
 
 function openAccessConfirm(p) {
