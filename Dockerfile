@@ -36,7 +36,8 @@ COPY --from=builder /nas-doctor /app/nas-doctor
 # which avoids the glibc-vs-musl ABI mismatch that made the previous
 # "mount the host borg binary" approach silently fail (#278 architecture
 # correction on 2026-04-24).
-RUN apk add --no-cache smartmontools docker-cli util-linux procps ca-certificates tzdata curl apcupsd nut tailscale mtr borgbackup
+# tini: see ENTRYPOINT.
+RUN apk add --no-cache tini smartmontools docker-cli util-linux procps ca-certificates tzdata curl apcupsd nut tailscale mtr borgbackup
 # Optional packages (may not be available on all architectures)
 RUN apk add --no-cache hdparm iproute2 || true
 RUN apk add --no-cache dmidecode ethtool || true
@@ -66,4 +67,9 @@ EXPOSE 8060
 HEALTHCHECK --interval=30s --timeout=3s --start-period=10s --retries=3 \
     CMD sh -c 'P="${NAS_DOCTOR_LISTEN##*:}"; P="${P:-8060}"; wget -q --tries=1 --spider "http://localhost:${P}/api/v1/health"' || exit 1
 
-ENTRYPOINT ["/app/nas-doctor"]
+# tini starts NAS Doctor and clears the processes its tools leave behind. Every
+# traceroute leaves one, because mtr doesn't wait for its DNS helper. Without
+# pid: host, NAS Doctor would be process 1 and keep them all, until they reach
+# the container's process limit and every traceroute check reports "down".
+# -s is for pid: host, where tini isn't process 1 and would log a warning.
+ENTRYPOINT ["/sbin/tini", "-s", "--", "/app/nas-doctor"]
