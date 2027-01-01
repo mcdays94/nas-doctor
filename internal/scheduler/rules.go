@@ -142,6 +142,16 @@ func evalDiskTemp(cond, target string, val int, smart []internal.SMARTInfo) []in
 	return out
 }
 
+// overLimit says how far n is over a rule's limit. A limit of 0 means "any".
+func overLimit(n, limit int64) string {
+	if limit == 0 {
+		return fmt.Sprintf("%d found", n)
+	}
+	return fmt.Sprintf("%d exceeds threshold %d", n, limit)
+}
+
+// evalSMART evaluates the SMART conditions. For the three error counters a
+// limit of 0 is meaningful: it alerts on the first one.
 func evalSMART(cond, target string, val int64, smart []internal.SMARTInfo) []internal.Finding {
 	var out []internal.Finding
 	for _, s := range smart {
@@ -155,19 +165,19 @@ func evalSMART(cond, target string, val int64, smart []internal.SMARTInfo) []int
 					"SMART health failed: "+s.Device, s.Model+" (S/N: "+s.Serial+")"))
 			}
 		case "reallocated_above":
-			if val > 0 && s.Reallocated > val {
+			if val >= 0 && s.Reallocated > val {
 				out = append(out, synth("rule:smart-realloc:"+s.Serial, internal.SeverityCritical, internal.CategorySMART,
-					"Reallocated sectors high: "+s.Device, fmt.Sprintf("%d exceeds threshold %d", s.Reallocated, val)))
+					"Reallocated sectors high: "+s.Device, overLimit(s.Reallocated, val)))
 			}
 		case "pending_above":
-			if val > 0 && s.Pending > val {
+			if val >= 0 && s.Pending > val {
 				out = append(out, synth("rule:smart-pending:"+s.Serial, internal.SeverityWarning, internal.CategorySMART,
-					"Pending sectors: "+s.Device, fmt.Sprintf("%d exceeds threshold %d", s.Pending, val)))
+					"Pending sectors: "+s.Device, overLimit(s.Pending, val)))
 			}
 		case "crc_above":
-			if val > 0 && s.UDMACRC > val {
+			if val >= 0 && s.UDMACRC > val {
 				out = append(out, synth("rule:smart-crc:"+s.Serial, internal.SeverityWarning, internal.CategorySMART,
-					"UDMA CRC errors: "+s.Device, fmt.Sprintf("%d exceeds threshold %d", s.UDMACRC, val)))
+					"UDMA CRC errors: "+s.Device, overLimit(s.UDMACRC, val)))
 			}
 		case "power_hours_above":
 			if val > 0 && s.PowerOnHours > val {
