@@ -330,7 +330,7 @@ NAS Doctor is open by default. You can set an API key, and separately choose whe
   docker exec nas-doctor /app/nas-doctor -show-api-key
   docker exec nas-doctor /app/nas-doctor -reset-api-key
   ```
-- **Saved secrets stay on the server.** Tokens, webhook addresses, request headers and the keys of other instances are never sent back once saved, with or without sign-in. Settings shows a placeholder; leave it as it is to keep what is saved, or type a new value. A saved secret is only sent to the server it was saved for, so changing an address means entering the secret again. NAS Doctor's own key is shown only to a browser or script that already holds it
+- **Saved secrets stay on the server** (from v0.11.1). Tokens, webhook addresses, request headers and the keys of other instances are never sent back once saved, with or without sign-in. Settings shows a placeholder; leave it as it is to keep what is saved, or type a new value. A saved secret is only sent to the server it was saved for, so changing an address means entering the secret again. NAS Doctor's own key is shown only to a browser or script that already holds it
 - **Other sites.** A web page on another origin can read monitoring data through your browser while sign-in is off (`GET` on `/metrics` and on `/api/v1/*` other than settings, fleet and backups), as it always could. It can no longer read settings or change anything, and with sign-in on it gets nothing. Scripts and other servers are unaffected
 - Fleet test validates end-to-end with API key before saving
 
@@ -706,7 +706,7 @@ All configurable from the web UI at `/settings`, organized with a sticky section
 | `/api/v1/history/processes` | GET | Process CPU/memory history (query: `?hours=N`) |
 | `/api/v1/history/containers` | GET | Container stats history (query: `?hours=N`) |
 | `/api/v1/history/gpu` | GET | GPU metrics history (query: `?hours=N`) |
-| `/api/v1/settings` | GET/PUT | Read/write application settings. PUT merges: objects are merged key by key, arrays and scalars replace, and anything the request leaves out keeps its value. Saved secrets are returned as `nd-stored-…` placeholders; sending one back keeps the saved value |
+| `/api/v1/settings` | GET/PUT | Read/write application settings. PUT merges: objects are merged key by key, arrays and scalars replace, and anything the request leaves out keeps its value. From v0.11.1, saved secrets are returned as `nd-stored-…` placeholders; sending one back keeps the saved value |
 | `/api/v1/settings/test-webhook` | POST | Send test notification to a webhook |
 | `/api/v1/settings/chart-range` | PUT | Save the dashboard chart range (1, 24 or 168 hours) |
 | `/api/v1/settings/section-order` | PUT | Save the dashboard section layout |
