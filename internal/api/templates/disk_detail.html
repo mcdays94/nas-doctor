@@ -30,8 +30,10 @@ body.theme-clean{
   --red:#dc2626;--red-bg:rgba(220,38,38,0.08);
   --border:rgba(0,0,0,0.08);
 }
-html{background:var(--bg-base);color:var(--text-primary);font-family:"Inter",system-ui,-apple-system,sans-serif;font-feature-settings:"cv01","ss03";font-size:14px;line-height:1.5;-webkit-font-smoothing:antialiased}
-body{min-height:100vh;padding:calc(var(--sp)*3);transition:background 0.2s,color 0.2s}
+html{font-family:"Inter",system-ui,-apple-system,sans-serif;font-feature-settings:"cv01","ss03";font-size:14px;line-height:1.5;-webkit-font-smoothing:antialiased}
+/* The theme's colours are set on body.theme-*, so the page has to take them
+   here. On html, the Clean theme kept Midnight's background and white text. */
+body{background:var(--bg-base);color:var(--text-primary);min-height:100vh;padding:calc(var(--sp)*3);transition:background 0.2s,color 0.2s}
 a{color:var(--accent);text-decoration:none}
 a:hover{color:var(--accent-hover)}
 
