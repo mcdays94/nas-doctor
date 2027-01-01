@@ -1840,6 +1840,11 @@ func (s *Scheduler) dispatchNotifications(notif *notifier.Notifier, snap *intern
 		cfg.DefaultCooldownSec = 900
 	}
 
+	// This also notes which problems have cleared, so it comes before the
+	// early returns: a problem that clears and comes back during quiet hours
+	// is news when they end.
+	routes := s.alertRoutes(cfg, notif.Webhooks(), snap)
+
 	if inMaintenanceWindow(cfg.MaintenanceWindows, hostname, now) {
 		s.logSuppressed(notif, snap.Findings, hostname, cfg, "suppressed_maintenance")
 		return
@@ -1849,64 +1854,18 @@ func (s *Scheduler) dispatchNotifications(notif *notifier.Notifier, snap *intern
 		return
 	}
 
-	// Build webhook lookup
-	webhooks := make(map[string]internal.WebhookConfig)
-	for _, wh := range notif.Webhooks() {
-		webhooks[strings.ToLower(strings.TrimSpace(wh.Name))] = wh
-	}
-
-	if len(cfg.Rules) == 0 {
-		// No rules configured — send all findings to all enabled webhooks (legacy)
-		if len(snap.Findings) > 0 {
-			for _, wh := range notif.Webhooks() {
-				if !wh.Enabled {
-					continue
-				}
-				routeKey := "legacy:" + strings.ToLower(strings.TrimSpace(wh.Name))
-				toSend := s.applyCooldown(snap.Findings, routeKey, time.Duration(cfg.DefaultCooldownSec)*time.Second, now)
-				if len(toSend) == 0 {
-					continue
-				}
-				if err := notif.NotifyWebhook(wh, toSend, hostname); err != nil {
-					continue
-				}
-				s.recordSent(toSend, routeKey, now)
+	for _, r := range routes {
+		send, held := s.toSend(r, now)
+		if len(send) == 0 {
+			if held > 0 {
+				_ = s.store.SaveNotificationLog(r.webhook.Name, r.webhook.Type, "suppressed_cooldown", held, "")
 			}
-		}
-		return
-	}
-
-	// ── Rule-based dispatch ──
-	for _, rule := range cfg.Rules {
-		if !rule.Enabled {
 			continue
 		}
-		whName := strings.ToLower(strings.TrimSpace(rule.Webhook))
-		wh, ok := webhooks[whName]
-		if !ok || !wh.Enabled {
+		if err := notif.NotifyWebhook(r.webhook, send, hostname); err != nil {
 			continue
 		}
-
-		matched := evaluateRule(rule, snap)
-		if len(matched) == 0 {
-			continue
-		}
-
-		cooldown := time.Duration(rule.CooldownSec) * time.Second
-		if cooldown <= 0 {
-			cooldown = time.Duration(cfg.DefaultCooldownSec) * time.Second
-		}
-		routeKey := "rule:" + rule.ID
-		toSend := s.applyCooldown(matched, routeKey, cooldown, now)
-		if len(toSend) == 0 {
-			_ = s.store.SaveNotificationLog(wh.Name, wh.Type, "suppressed_cooldown", len(matched), "")
-			continue
-		}
-
-		if err := notif.NotifyWebhook(wh, toSend, hostname); err != nil {
-			continue
-		}
-		s.recordSent(toSend, routeKey, now)
+		s.recordSent(send, r.key, now)
 	}
 }
 
@@ -1915,7 +1874,7 @@ func (s *Scheduler) recordSent(findings []internal.Finding, routeKey string, now
 	for _, f := range findings {
 		fp := findingFingerprint(f)
 		fingerprints = append(fingerprints, fp)
-		if err := s.store.SaveNotificationState(fp, routeKey, "sent", now); err != nil {
+		if err := s.store.SaveNotificationState(notificationKey(f), routeKey, "sent", now); err != nil {
 			s.logger.Warn("failed to save notification state", "fingerprint", fp, "route", routeKey, "error", err)
 		}
 	}
@@ -1932,38 +1891,4 @@ func (s *Scheduler) logSuppressed(notif *notifier.Notifier, findings []internal.
 		_ = s.store.SaveNotificationLog(wh.Name, wh.Type, status, len(findings), "")
 	}
 	s.logger.Info("notifications suppressed", "reason", status, "hostname", hostname)
-}
-
-func (s *Scheduler) applyCooldown(findings []internal.Finding, routeKey string, cooldown time.Duration, now time.Time) []internal.Finding {
-	seen := map[string]struct{}{}
-	out := make([]internal.Finding, 0, len(findings))
-	for _, f := range findings {
-		fp := findingFingerprint(f)
-		if fp == "" {
-			out = append(out, f)
-			continue
-		}
-		if _, exists := seen[fp]; exists {
-			continue
-		}
-		seen[fp] = struct{}{}
-
-		suppressed, _, err := s.store.IsAlertSuppressed(fp, now)
-		if err != nil {
-			s.logger.Warn("alert suppression check failed", "fingerprint", fp, "error", err)
-		} else if suppressed {
-			continue
-		}
-
-		allowed, err := s.store.CanSendNotification(fp, routeKey, cooldown, now)
-		if err != nil {
-			s.logger.Warn("cooldown check failed; allowing notification", "route", routeKey, "fingerprint", fp, "error", err)
-			out = append(out, f)
-			continue
-		}
-		if allowed {
-			out = append(out, f)
-		}
-	}
-	return out
 }

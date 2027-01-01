@@ -296,7 +296,8 @@ Dropdown-driven notification builder with full granularity — no YAML, no compl
 - **5 one-click presets**: Critical alerts, Disk health watch, Service uptime, Power protection, Storage warnings
 - **Quiet Hours** — suppress notifications during a daily time window (alerts still recorded)
 - **Maintenance Windows** — scheduled suppression periods per hostname
-- **Default Cooldown** — global deduplication window per rule
+- **Repeats** — a problem that stays open is repeated once a day, in one message with everything else still open
+- **Default Cooldown** — how long to wait before sending a problem that cleared and came back. Each rule can set its own
 
 ### API Key Authentication
 

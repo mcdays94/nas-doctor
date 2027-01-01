@@ -303,15 +303,15 @@ body.theme-clean .access-tag{background:rgba(0,0,0,0.06)}
   <!-- 2b. Notification Behavior — Policies, Quiet Hours, Maintenance Windows -->
   <div class="card" id="card-notification-behavior">
     <div class="card-title">Notification Behavior</div>
-    <div class="card-desc">Configure alert routing policies, quiet hours, maintenance windows, and deduplication cooldown.</div>
+    <div class="card-desc">Configure alert routing policies, quiet hours, maintenance windows, and how soon a problem that came back is sent again.</div>
 
     <!-- Default cooldown -->
     <div class="form-group">
-      <label for="notif-cooldown">Default notification cooldown (minutes)</label>
+      <label for="notif-cooldown">Default cooldown for returning problems (minutes)</label>
       <div style="display:flex;gap:8px;align-items:center;max-width:200px">
         <input type="number" id="notif-cooldown" min="1" max="1440" value="15" style="text-align:center">
       </div>
-      <p style="font-size:11px;color:var(--text2);margin-top:4px">Minimum time between repeated notifications for the same alert (at least 1 minute).</p>
+      <p style="font-size:11px;color:var(--text2);margin-top:4px">When a problem clears and comes back, wait at least this long after the last message before sending it again. A problem that stays open is repeated once a day.</p>
     </div>
 
     <!-- Quiet Hours -->
@@ -471,7 +471,7 @@ body.theme-clean .access-tag{background:rgba(0,0,0,0.06)}
         </div>
         <div class="form-row">
           <div>
-            <label for="nr-cooldown">Don't repeat for</label>
+            <label for="nr-cooldown">If it clears and comes back, wait</label>
             <select id="nr-cooldown">
               <option value="300">5 minutes</option>
               <option value="900" selected>15 minutes</option>
@@ -481,7 +481,7 @@ body.theme-clean .access-tag{background:rgba(0,0,0,0.06)}
               <option value="43200">12 hours</option>
               <option value="86400">24 hours</option>
             </select>
-            <div style="font-size:10px;color:var(--text3);margin-top:2px">After notifying, wait this long before sending another for the same issue</div>
+            <div style="font-size:10px;color:var(--text3);margin-top:2px">Counted from the last message. A problem that stays open is repeated once a day.</div>
           </div>
           <div style="display:flex;align-items:flex-end;padding-bottom:4px">
             <label style="display:flex;gap:6px;align-items:center;font-size:12px;cursor:pointer"><input type="checkbox" id="nr-enabled" checked> Enabled</label>
@@ -4268,7 +4268,7 @@ function updateRulePreview() {
   if (valText) sentence += ' <strong>' + escapeHtml(valText.trim()) + '</strong>';
   sentence += ' on <strong>' + escapeHtml(targetLabel) + '</strong>';
   sentence += ', send a notification to <strong>' + escapeHtml(webhookName) + '</strong>';
-  sentence += '. Don\u2019t repeat for <strong>' + escapeHtml(cooldownText) + '</strong>.';
+  sentence += '. Repeat it once a day while it stays open. If it clears and comes back, wait at least <strong>' + escapeHtml(cooldownText) + '</strong> before sending it again.';
   text.innerHTML = sentence;
   prev.style.display = "block";
 }

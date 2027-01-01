@@ -123,6 +123,8 @@ type ConfigStore interface {
 type NotificationStore interface {
 	CanSendNotification(fingerprint, routeKey string, cooldown time.Duration, now time.Time) (bool, error)
 	SaveNotificationState(fingerprint, routeKey, status string, sentAt time.Time) error
+	NotificationStates(routeKey string) (map[string]NotificationState, error)
+	MarkNotificationsCleared(routeKey string, fingerprints []string) error
 	SaveNotificationLog(name, webhookType, status string, findingsCount int, errMsg string) error
 	GetNotificationLog(limit int) ([]NotificationLogEntry, error)
 	GetNotificationLogRange(start, end time.Time, limit int) ([]NotificationLogEntry, error)

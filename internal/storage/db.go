@@ -2023,6 +2023,61 @@ func (d *DB) SaveNotificationState(fingerprint, routeKey, status string, sentAt 
 	return err
 }
 
+// NotificationCleared is the last_status of a problem that was reported and
+// has since gone away. Any other status means it was still open at the last
+// scan.
+const NotificationCleared = "cleared"
+
+// NotificationState is what a notification route last did about one problem.
+type NotificationState struct {
+	SentAt  time.Time
+	Cleared bool
+}
+
+// NotificationStates returns every problem a route has reported, by
+// fingerprint.
+func (d *DB) NotificationStates(routeKey string) (map[string]NotificationState, error) {
+	rows, err := d.db.Query(
+		"SELECT fingerprint, COALESCE(last_sent_unix, 0), COALESCE(last_status, '') FROM notification_state WHERE route_key = ?",
+		routeKey,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]NotificationState{}
+	for rows.Next() {
+		var fingerprint, status string
+		var sentAt int64
+		if err := rows.Scan(&fingerprint, &sentAt, &status); err != nil {
+			return nil, err
+		}
+		out[fingerprint] = NotificationState{SentAt: time.Unix(sentAt, 0), Cleared: status == NotificationCleared}
+	}
+	return out, rows.Err()
+}
+
+// MarkNotificationsCleared notes that problems a route has reported are gone.
+func (d *DB) MarkNotificationsCleared(routeKey string, fingerprints []string) error {
+	if len(fingerprints) == 0 {
+		return nil
+	}
+	tx, err := d.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, fp := range fingerprints {
+		if _, err := tx.Exec(
+			"UPDATE notification_state SET last_status = ? WHERE route_key = ? AND fingerprint = ?",
+			NotificationCleared, routeKey, fp,
+		); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
 // ServiceCheckState is the latest status snapshot for a service check key.
 type ServiceCheckState struct {
 	Status              string

@@ -29,8 +29,8 @@ type FakeStore struct {
 	// Notification log entries.
 	notificationLog []NotificationLogEntry
 
-	// Notification dedup state: "fingerprint|routeKey" → sentAt.
-	notificationState map[string]time.Time
+	// Notification dedup state: routeKey → fingerprint → last state.
+	notificationState map[string]map[string]NotificationState
 
 	// Alert state.
 	alerts      []AlertRecord
@@ -97,7 +97,7 @@ type diskUsageRow struct {
 func NewFakeStore() *FakeStore {
 	return &FakeStore{
 		config:             make(map[string]string),
-		notificationState:  make(map[string]time.Time),
+		notificationState:  make(map[string]map[string]NotificationState),
 		findingsByCategory: make(map[string][]internal.Finding),
 	}
 }
@@ -807,22 +807,45 @@ func (f *FakeStore) CanSendNotification(fingerprint, routeKey string, cooldown t
 	}
 	f.mu.RLock()
 	defer f.mu.RUnlock()
-	key := fingerprint + "|" + routeKey
-	lastSent, ok := f.notificationState[key]
+	last, ok := f.notificationState[routeKey][fingerprint]
 	if !ok {
 		return true, nil
 	}
-	return now.Sub(lastSent) >= cooldown, nil
+	return now.Sub(last.SentAt) >= cooldown, nil
 }
 
-func (f *FakeStore) SaveNotificationState(fingerprint, routeKey, _ string, sentAt time.Time) error {
+func (f *FakeStore) SaveNotificationState(fingerprint, routeKey, status string, sentAt time.Time) error {
 	if fingerprint == "" || routeKey == "" {
 		return nil
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	key := fingerprint + "|" + routeKey
-	f.notificationState[key] = sentAt
+	if f.notificationState[routeKey] == nil {
+		f.notificationState[routeKey] = map[string]NotificationState{}
+	}
+	f.notificationState[routeKey][fingerprint] = NotificationState{SentAt: sentAt, Cleared: status == NotificationCleared}
+	return nil
+}
+
+func (f *FakeStore) NotificationStates(routeKey string) (map[string]NotificationState, error) {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	out := map[string]NotificationState{}
+	for fingerprint, state := range f.notificationState[routeKey] {
+		out[fingerprint] = state
+	}
+	return out, nil
+}
+
+func (f *FakeStore) MarkNotificationsCleared(routeKey string, fingerprints []string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, fp := range fingerprints {
+		if state, ok := f.notificationState[routeKey][fp]; ok {
+			state.Cleared = true
+			f.notificationState[routeKey][fp] = state
+		}
+	}
 	return nil
 }
 
