@@ -617,7 +617,7 @@ func analyzeDocker(docker internal.DockerInfo) []internal.Finding {
 			Title:       fmt.Sprintf("%d Stopped Containers", exitedCount),
 			Description: fmt.Sprintf("%d containers are in exited/dead state. These may be failed or unused.", exitedCount),
 			Impact:      "Wasted disk space, potential confusion in management",
-			Action:      "Review stopped containers. Remove ones that aren't needed: docker container prune",
+			Action:      "Review the stopped containers and remove the ones you no longer need one at a time, on your NAS's Docker page or with docker rm NAME. Commands that clean up all of them also delete the ones you stopped on purpose.",
 			Priority:    "medium-term",
 		})
 	}
@@ -809,7 +809,7 @@ func analyzeParity(parity *internal.ParityInfo) []internal.Finding {
 				Description: fmt.Sprintf("Parity check on %s found %d errors (action: %s).", check.Date, check.Errors, check.Action),
 				Evidence:    []string{fmt.Sprintf("Errors: %d, Duration: %ds, Speed: %.0f MB/s", check.Errors, check.Duration, check.SpeedMBs)},
 				Impact:      "Parity data is inconsistent. Array protection is compromised.",
-				Action:      "Run a correcting parity check. Investigate which drive has bad data.",
+				Action:      "Check the SMART health and the cables of every disk first. Run a correcting parity check only once they are all fine: with a failing disk, it can write bad data over good parity.",
 				Priority:    "immediate",
 			})
 		}
