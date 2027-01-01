@@ -202,6 +202,37 @@ MODEL    : Smart-UPS 1500
 	}
 }
 
+// TestParseApcaccess_StatusWords: apcupsd reports one or more words. Only the
+// single ones used to be understood, so when the battery ran low during a
+// power cut ("ONBATT LOWBATT") the UPS no longer counted as on battery.
+func TestParseApcaccess_StatusWords(t *testing.T) {
+	for _, tc := range []struct {
+		status     string
+		human      string
+		onBattery  bool
+		lowBattery bool
+	}{
+		{"ONLINE", "Online", false, false},
+		{"ONBATT", "On Battery", true, false},
+		{"ONBATT LOWBATT", "On Battery, Low Battery", true, true},
+		{"CAL ONBATT OVERLOAD LOWBATT", "Calibrating, On Battery, Overloaded, Low Battery", true, true},
+		{"LOWBATT", "Low Battery", true, true},
+		{"ONLINE LOWBATT", "Online, Low Battery", false, true}, // mains are back, still recharging
+		{"TRIM ONLINE REPLACEBATT", "Trimming, Online, Replace Battery", false, false},
+		{"ONLINE NOBATT", "Online, No Battery", false, false},
+		{"COMMLOST", "Communication Lost", false, false},
+		{"SHUTTING DOWN", "Shutting Down", false, false},
+		{"ONLINE SLAVE", "Online, SLAVE", false, false},
+		{"", "", false, false},
+	} {
+		info := parseApcaccess("STATUS   : " + tc.status + " \nBCHARGE  : 8.0 Percent\n")
+		if info.StatusHuman != tc.human || info.OnBattery != tc.onBattery || info.LowBattery != tc.lowBattery {
+			t.Errorf("%q: got %q, on battery %v, low %v; want %q, %v, %v", tc.status,
+				info.StatusHuman, info.OnBattery, info.LowBattery, tc.human, tc.onBattery, tc.lowBattery)
+		}
+	}
+}
+
 // ── Detection: binary missing / daemon unreachable ──
 
 // fakeRunner is an injectable UPSRunner for tests — no real exec/LookPath required.

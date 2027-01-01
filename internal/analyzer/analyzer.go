@@ -1160,8 +1160,10 @@ func analyzeUPS(ups *internal.UPSInfo) []internal.Finding {
 		})
 	}
 
-	// Low battery
-	if ups.LowBattery || (ups.OnBattery && ups.BatteryPct < 20) {
+	// Low battery. Right after an outage the UPS still reports one while it
+	// recharges; that is the next rule's business, not a reason to shut down.
+	recharging := !ups.OnBattery && ups.BatteryPct > 0 && ups.BatteryPct < 80
+	if (ups.LowBattery && !recharging) || (ups.OnBattery && ups.BatteryPct < 20) {
 		findings = append(findings, internal.Finding{
 			Severity:    internal.SeverityCritical,
 			Category:    internal.CategoryUPS,
@@ -1175,7 +1177,7 @@ func analyzeUPS(ups *internal.UPSInfo) []internal.Finding {
 	}
 
 	// Battery not holding charge while on mains
-	if !ups.OnBattery && ups.BatteryPct > 0 && ups.BatteryPct < 80 {
+	if recharging {
 		findings = append(findings, internal.Finding{
 			Severity:    internal.SeverityWarning,
 			Category:    internal.CategoryUPS,
@@ -1189,8 +1191,8 @@ func analyzeUPS(ups *internal.UPSInfo) []internal.Finding {
 		})
 	}
 
-	// Replace battery flag
-	if strings.Contains(ups.Status, "RB") {
+	// Replace battery flag: RB from NUT, REPLACEBATT from apcupsd
+	if strings.Contains(ups.Status, "RB") || strings.Contains(ups.Status, "REPLACEBATT") {
 		findings = append(findings, internal.Finding{
 			Severity:    internal.SeverityWarning,
 			Category:    internal.CategoryUPS,
