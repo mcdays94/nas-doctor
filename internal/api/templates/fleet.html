@@ -479,7 +479,7 @@ body.theme-clean .mini-stat{background:rgba(0,0,0,0.04)}
     }
     if(all.length===0)return'<div style="padding:16px;text-align:center;color:var(--text3);font-size:12px">No findings across the fleet.</div>';
     // Sort: critical first, then warning, then info
-    var sevOrder={critical:0,warning:1,info:2};
+    var sevOrder={critical:1,warning:2,info:3};
     all.sort(function(a,b){return(sevOrder[a.severity]||9)-(sevOrder[b.severity]||9);});
     var h='<div class="findings-list">';
     for(var k=0;k<all.length;k++){

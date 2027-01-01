@@ -1595,7 +1595,9 @@ window.NasSwipe = { init: init };
 (function(){
 "use strict";
 
-var SEV_ORDER = { critical: 0, warning: 1, info: 2, ok: 3 };
+/* From 1, not 0: the sorts below read a missing rank as "|| 9", and a 0
+   would be taken for missing and put critical last. */
+var SEV_ORDER = { critical: 1, warning: 2, info: 3, ok: 4 };
 var SORT_KEY = "nas-doctor-sort-prefs";
 
 function getPrefs() {

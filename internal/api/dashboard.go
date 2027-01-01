@@ -367,7 +367,7 @@ sections.findings = function(sn, st) {
     var visibleFindings = findings.filter(function(f) { return dismissed.indexOf(f.title) === -1; });
     var sortPref = (window.NasSort ? NasSort.getPrefs().findings : null) || "severity";
     if (window.NasSort) NasSort.sortFindings(visibleFindings, sortPref);
-    else visibleFindings.sort(function(a, b) { return ({ critical:0,warning:1,info:2,ok:3 }[a.severity]||9) - ({ critical:0,warning:1,info:2,ok:3 }[b.severity]||9); });
+    else visibleFindings.sort(function(a, b) { return ({ critical:1,warning:2,info:3,ok:4 }[a.severity]||9) - ({ critical:1,warning:2,info:3,ok:4 }[b.severity]||9); });
 
     var sevCounts = { critical: 0, warning: 0, info: 0 };
     for (var fc = 0; fc < visibleFindings.length; fc++) { var sv = visibleFindings[fc].severity; if (sevCounts[sv] !== undefined) sevCounts[sv]++; }
