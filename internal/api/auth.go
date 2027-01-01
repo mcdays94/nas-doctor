@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 )
 
 // Authentication model
@@ -393,9 +394,10 @@ func (s *Server) limitRequestBody(next http.Handler) http.Handler {
 
 // ---------- Sign-in ----------
 
-// loginLimiter slows key guessing through the sign-in form: a handful of
-// failures per client address, plus a global ceiling so rotating the
-// (spoofable) forwarded address does not help.
+// loginLimiter counts the wrong keys sent through the sign-in form, per
+// address and in total. Past the limit the form answers 429 and the log stops
+// naming each one. The right key always works: a limit that held it back
+// would let anyone who can reach the form lock the owner out.
 type loginLimiter struct {
 	mu      sync.Mutex
 	perIP   map[string]*loginWindow
@@ -492,12 +494,6 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "auth_required": false})
 		return
 	}
-	ip := clientIP(r)
-	if s.loginLimiter.blocked(ip) {
-		w.Header().Set("Retry-After", strconv.Itoa(int(loginWindowLen/time.Second)))
-		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "too many attempts, try again in a few minutes"})
-		return
-	}
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "failed to read request body"})
@@ -511,12 +507,31 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !secureEqual(strings.TrimSpace(req.APIKey), settings.APIKey) {
-		s.loginLimiter.recordFailure(ip)
-		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "that key is not correct"})
+		s.refuseLogin(w, r)
 		return
 	}
 	setSessionCookie(w, r, settings.APIKey, settings.sessionLifetime())
 	writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "auth_required": true})
+}
+
+// refuseLogin answers a wrong key. It counts by the address the connection
+// came from, because anyone can put any address in a forwarding header.
+func (s *Server) refuseLogin(w http.ResponseWriter, r *http.Request) {
+	address := peerAddr(r)
+	if host, _, err := net.SplitHostPort(address); err == nil {
+		address = host
+	}
+	if s.loginLimiter.blocked(address) {
+		w.Header().Set("Retry-After", strconv.Itoa(int(loginWindowLen/time.Second)))
+		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "that key is not correct, and there were many wrong ones before it"})
+		return
+	}
+	s.loginLimiter.recordFailure(address)
+	s.logger.Warn("sign-in refused: wrong key", "address", address)
+	if s.loginLimiter.blocked(address) {
+		s.logger.Warn("too many wrong keys, the next ones are not logged", "address", address, "for", loginWindowLen)
+	}
+	writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "that key is not correct"})
 }
 
 // handleLogout clears the session cookie.
@@ -542,6 +557,11 @@ func (s *Server) handleLoginPage(w http.ResponseWriter, r *http.Request) {
 // keeps the sign-in redirect from being used to bounce people to another
 // site.
 func safeNextPath(next string) string {
+	// Browsers drop tabs and line breaks from an address, which turns
+	// "/\t/evil.example" into "//evil.example".
+	if strings.ContainsFunc(next, unicode.IsControl) {
+		return "/"
+	}
 	if !strings.HasPrefix(next, "/") || strings.HasPrefix(next, "//") || strings.HasPrefix(next, "/\\") {
 		return "/"
 	}

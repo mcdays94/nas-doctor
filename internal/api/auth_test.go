@@ -338,18 +338,48 @@ func TestAuth_LoginIsRateLimited(t *testing.T) {
 	if last != http.StatusTooManyRequests {
 		t.Fatalf("after %d failures got %d, want 429", loginMaxFailsPerIP+1, last)
 	}
-	// Even the right key is refused until the window passes.
-	rr := httptest.NewRecorder()
-	router.ServeHTTP(rr, loginRequest(testAPIKey))
-	if rr.Code != http.StatusTooManyRequests {
-		t.Errorf("correct key during lockout = %d, want 429", rr.Code)
-	}
 	// The window rolls.
 	srv.loginLimiter.nowFunc = func() time.Time { return time.Now().Add(loginWindowLen + time.Second) }
-	rr = httptest.NewRecorder()
-	router.ServeHTTP(rr, loginRequest(testAPIKey))
-	if rr.Code != http.StatusOK {
-		t.Errorf("after the window = %d, want 200", rr.Code)
+	rr := httptest.NewRecorder()
+	router.ServeHTTP(rr, loginRequest("wrong"))
+	if rr.Code != http.StatusUnauthorized {
+		t.Errorf("after the window = %d, want 401", rr.Code)
+	}
+}
+
+// Ten wrong keys used to keep the owner out for five minutes, and anyone
+// could send them in the owner's name with a forwarding header.
+func TestAuth_WrongKeysCannotLockTheOwnerOut(t *testing.T) {
+	srv := newAuthTestServer(t, testAPIKey)
+	var logs bytes.Buffer
+	srv.logger = slog.New(slog.NewTextHandler(&logs, nil))
+	router := srv.Router()
+	const owner = "192.168.1.20"
+	for i := range loginMaxFailsGlobal + 20 {
+		req := loginRequest("wrong")
+		req.RemoteAddr = "203.0.113.7:4000"
+		req.Header.Set("X-Real-IP", owner)
+		rr := httptest.NewRecorder()
+		router.ServeHTTP(rr, req)
+		if want := http.StatusUnauthorized; i < loginMaxFailsPerIP && rr.Code != want {
+			t.Fatalf("wrong key %d = %d, want %d", i+1, rr.Code, want)
+		}
+	}
+	for _, from := range []string{owner, "203.0.113.7"} {
+		req := loginRequest(testAPIKey)
+		req.RemoteAddr = from + ":5000"
+		rr := httptest.NewRecorder()
+		router.ServeHTTP(rr, req)
+		if rr.Code != http.StatusOK || sessionCookieFrom(rr) == nil {
+			t.Errorf("the right key from %s = %d, want 200 and a session", from, rr.Code)
+		}
+	}
+	// The log names the real address, and a flood does not fill it.
+	if strings.Contains(logs.String(), owner) || !strings.Contains(logs.String(), "203.0.113.7") {
+		t.Errorf("the log blames the wrong address:\n%s", logs.String())
+	}
+	if n := strings.Count(logs.String(), "wrong key"); n != loginMaxFailsPerIP+1 {
+		t.Errorf("%d log lines about wrong keys, want %d", n, loginMaxFailsPerIP+1)
 	}
 }
 
@@ -361,6 +391,9 @@ func TestSafeNextPath(t *testing.T) {
 		"/disk/ABC?range=7d":   "/disk/ABC?range=7d",
 		"//evil.example":       "/",
 		"/\\evil.example":      "/",
+		"/\t/evil.example":     "/",
+		"/\n/evil.example":     "/",
+		"/\r\n\\evil.example":  "/",
 		"https://evil.example": "/",
 		"javascript:alert(1)":  "/",
 		"/login?next=/":        "/",
