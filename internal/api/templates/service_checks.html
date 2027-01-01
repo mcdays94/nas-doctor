@@ -190,7 +190,7 @@
   }
 
   function esc(s){var d=document.createElement("div");d.textContent=s||"";return d.innerHTML;}
-  function fetchJSON(url){return fetch(url).then(function(r){if(!r.ok)throw new Error(r.status);return r.json()});}
+  var fetchJSON=NasLoad.json;
 
   // renderServiceCheckDetails turns the per-type Details map (persisted
   // in service_checks_history.details_json, surfaced by the API as
@@ -349,8 +349,8 @@
       var c=checksData[i];
       var hist=historyCache[c.key]||[];
       var total=hist.length,up=0;for(var j=0;j<total;j++){if(hist[j].status==="up")up++;}
-      var pct=total>0?up/total*100:100;
-      var pctCls=pct>=99?"good":pct>=90?"warn":"bad";
+      var pct=total>0?up/total*100:null;
+      var pctCls=pct===null?"":pct>=99?"good":pct>=90?"warn":"bad";
       var isUp=c.status==="up";var isDegraded=c.status==="degraded";
       var isActive=(activeFilter===c.key);
       h+='<div class="badge-card'+(isActive?" active":"")+'" onclick="filterByCheck(\''+esc(c.key)+'\')">';
@@ -363,7 +363,7 @@
       h+=buildHeartbeat(hist);
       var isOrphan = !configuredKeys[c.key] && !configuredKeys[(c.name||"").toLowerCase()];
       h+='<div class="badge-meta" style="margin-top:6px">';
-      h+='<span class="badge-pct '+pctCls+'">'+pct.toFixed(1)+'%</span>';
+      h+='<span class="badge-pct '+pctCls+'">'+(pct===null?'\u2014':pct.toFixed(1)+'%')+'</span>';
       h+='<span>'+(isUp?(c.response_ms||0)+'ms':isDegraded?'<span style="color:var(--amber)">DEGRADED</span>':'DOWN')+'</span>';
       if(c.interval_sec)h+='<span>every '+fmtInterval(c.interval_sec)+'</span>';
       if(isOrphan)h+='<span class="orphan-badge">orphaned</span><button class="btn-delete-check" onclick="event.stopPropagation();deleteCheck(\''+esc(c.key)+'\')">Delete</button>';
@@ -608,6 +608,7 @@
   };
 
   // ── Data loading ──
+  var rendered=false;
   function populateCheckFilter(){
     var sel=document.getElementById("f-check");
     var existing=sel.value;
@@ -662,20 +663,24 @@
         (function(idx){
           var key=checksData[idx].key;
           if(!historyCache[key]){
-            promises.push(fetchJSON("/api/v1/service-checks/history?key="+encodeURIComponent(key)+"&limit=500").then(function(data){historyCache[key]=data;}).catch(function(){historyCache[key]=[];}));
+            promises.push(fetchJSON("/api/v1/service-checks/history?key="+encodeURIComponent(key)+"&limit=500").then(function(data){historyCache[key]=data;}).catch(function(){}));
           }
         })(i);
       }
       Promise.all(promises).then(function(){
+        rendered=true;
         renderBadges();
         applyFilters();
       });
     }).catch(function(err){
       console.error("Failed to load:",err);
-      document.getElementById("badges-row").innerHTML='<div style="padding:20px;color:var(--red)">Failed to load service checks</div>';
+      if(rendered)return; // keep what is there; NasLoad says how old it is
+      document.getElementById("badges-row").innerHTML='<div style="padding:20px;color:var(--red)">Could not load the service checks.</div>';
+      document.getElementById("log-body").innerHTML='<tr><td colspan="6" class="log-empty">Could not load the log.</td></tr>';
     });
   }
 
+  NasLoad.onRetry(loadAll);
   loadAll();
   // Auto-refresh guard (#187): skip the tick if the user has any log
   // row expanded. loadAll() rebuilds the entire log table DOM, which

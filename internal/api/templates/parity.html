@@ -199,9 +199,8 @@
     document.getElementById("parity-list").innerHTML=h;
   }
 
-  fetch("/api/v1/snapshot/latest")
-    .then(function(r){return r.json()})
-    .then(function(snap){render(snap.parity||null);})
+  NasLoad.json("/api/v1/snapshot/latest",{missing:true})
+    .then(function(snap){render(snap&&snap.parity);})
     .catch(function(){
       document.getElementById("parity-list").innerHTML='<div style="padding:40px;text-align:center;color:var(--red)">Failed to load parity data</div>';
     });

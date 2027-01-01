@@ -15,8 +15,9 @@ import (
 // Skips when node isn't installed.
 
 // replacementPlannerCostHarnessJS stubs just enough DOM for render():
-// getElementById("app") and createElement for esc(). fetch resolves to
-// a plan with every cost figure set. No backticks: Go raw string.
+// getElementById("app") and createElement for esc(). NasLoad.json
+// (charts.go) resolves to a plan with every cost figure set. No
+// backticks: Go raw string.
 const replacementPlannerCostHarnessJS = `
 var app = { innerHTML: "" };
 global.document = {
@@ -40,7 +41,7 @@ var plan = {
     { device: "sdc", model: "M3", disk_type: "hdd", size_gb: 12000, urgency: "healthy", urgency_label: "", health_score: 95, life_used_pct: 10, power_on_hours: 5000, remaining_years: 6, failure_mult: 1, risk_factors: [], cost_estimate: 270 }
   ]
 };
-global.fetch = function() { return Promise.resolve({ json: function() { return plan; } }); };
+var NasLoad = { json: function() { return Promise.resolve(plan); }, onRetry: function() {} };
 `
 
 func TestReplacementPlanner_CostsHaveNoDollarSign(t *testing.T) {

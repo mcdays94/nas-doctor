@@ -93,6 +93,7 @@ body.theme-clean .life-bar{background:rgba(0,0,0,0.06)}
   </div>
   <div id="app"><div style="padding:40px;text-align:center;color:var(--text2)">Loading replacement plan...</div></div>
 </div>
+<script src="/js/charts.js"></script>
 <script>
 (function(){
   function applyTheme(t){document.body.classList.remove("theme-midnight","theme-clean");document.body.classList.add("theme-"+(t||"midnight"));}
@@ -230,7 +231,7 @@ body.theme-clean .life-bar{background:rgba(0,0,0,0.06)}
     app.innerHTML=h;
   }
 
-  fetch("/api/v1/replacement-plan").then(function(r){return r.json()}).then(render).catch(function(e){
+  NasLoad.json("/api/v1/replacement-plan").then(render).catch(function(e){
     document.getElementById("app").innerHTML='<div style="padding:40px;text-align:center;color:var(--red)">Failed to load: '+e.message+'</div>';
   });
 })();

@@ -371,13 +371,12 @@ tbody tr:hover{background:rgba(0,0,0,0.03)}
     var st = NasDashboard.polling.statusData();
     var sn = NasDashboard.polling.snapshotData();
     var hostname = (st && st.hostname) ? st.hostname : (sn && sn.system ? sn.system.hostname : "Unknown");
-    var health = (st && st.overall_health) ? st.overall_health : "healthy";
+    var health = NasDashboard.util.health(st);
     var critCount = st ? (st.critical_count || 0) : 0;
     var warnCount = st ? (st.warning_count || 0) : 0;
     var infoCount = st ? (st.info_count || 0) : 0;
-    var lastScan = (st && st.last_scan) ? new Date(st.last_scan).toLocaleString() : "Never";
+    var lastScan = (st && st.last_scan) ? new Date(st.last_scan).toLocaleString() : st ? "Never" : "Unknown";
     var sys = sn ? sn.system : null;
-    var healthLabel = esc(health.charAt(0).toUpperCase() + health.slice(1));
     var scanInProgress = NasDashboard.polling.scanInProgress();
 
     var h = "";
@@ -408,11 +407,11 @@ tbody tr:hover{background:rgba(0,0,0,0.03)}
       h += '<span class="top-bar-host" style="font-size:13px;font-weight:600;color:#171717;letter-spacing:-0.2px">' + esc(hostname) + '</span>';
       h += '<div class="top-bar-divider"></div>';
     }
-    h += '<span class="pill pill-' + (health === "critical" ? "critical" : health === "warning" ? "warning" : "healthy") + '">' + healthLabel + '</span>';
+    h += '<span class="pill pill-' + (health.level === "unknown" ? "neutral" : esc(health.level)) + '">' + esc(health.label) + '</span>';
     if (critCount > 0) h += '<span class="pill pill-critical">' + critCount + ' Critical</span>';
     if (warnCount > 0) h += '<span class="pill pill-warning">' + warnCount + ' Warning</span>';
     if (infoCount > 0) h += '<span class="pill pill-info">' + infoCount + ' Info</span>';
-    if (critCount === 0 && warnCount === 0 && infoCount === 0) h += '<span class="pill pill-neutral">No findings</span>';
+    if (health.level !== "unknown" && critCount === 0 && warnCount === 0 && infoCount === 0) h += '<span class="pill pill-neutral">No findings</span>';
     h += '</div>';
     h += '<div class="top-bar-divider"></div>';
     h += '<div class="top-bar-right">';

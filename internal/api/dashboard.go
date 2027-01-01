@@ -156,6 +156,17 @@ util.pillClass = function(t) {
   return "pill-http";
 };
 
+/* What the health pill says. Only a finished scan can call a server
+   healthy. Before the first one, and when the status can't be loaded, the
+   level is "unknown". */
+util.health = function(st) {
+  var level = st && st.overall_health;
+  if (level) return { level: level, label: level.charAt(0).toUpperCase() + level.slice(1) };
+  if (st && st.scan_running) return { level: "unknown", label: "First scan running" };
+  if (st && !st.last_scan) return { level: "unknown", label: "Not scanned yet" };
+  return { level: "unknown", label: "Unknown" };
+};
+
 /* Issue #227 — render a prominent warning banner when the server
    reports that /data is not a real bind-mount. The server sets
    data_ephemeral=true on /api/v1/status when /data shares a device
@@ -220,6 +231,7 @@ var _snapshotData = null;
 var _scanInProgress = false;
 var _lastScanTime = null;
 var _wasScanRunning = false;
+var _loadFailed = false;
 var _lastFetchTime = 0;
 var _chartRange = 1;
 var _renderFn = null;
@@ -234,39 +246,37 @@ polling.chartRange = function() { return _chartRange; };
 polling.setChartRange = function(h) { _chartRange = h; };
 polling.lastFetchTime = function() { return _lastFetchTime; };
 
+/* NasLoad lives in charts.js and tells the reader when a load fails. */
+function loadStatus() {
+  return (window.NasLoad ? NasLoad.json : util.fetchJSON)("/api/v1/status");
+}
+function loadSnapshot() {
+  return (window.NasLoad ? NasLoad.json : util.fetchJSON)("/api/v1/snapshot/latest", { missing: true })
+    .then(function(snap) { _snapshotData = snap; });
+}
+
+/* Takes in a status reply, and polls faster while a scan runs. Returns true
+   when a scan started or stopped. */
+function takeStatus(d) {
+  var running = !!d.scan_running;
+  var toggled = running !== _wasScanRunning;
+  _statusData = d;
+  _lastScanTime = d.last_scan || null;
+  _wasScanRunning = _scanInProgress = running;
+  if (toggled && _pollTimer) polling._startPoll();
+  return toggled;
+}
+
 polling._pollStatus = function() {
-  util.fetchJSON("/api/v1/status").then(function(d) {
-    _statusData = d;
-    var scanTime = d.last_scan || null;
-    var scanRunning = !!d.scan_running;
-
-    if (scanTime && scanTime !== _lastScanTime && _lastScanTime !== null) {
-      _lastScanTime = scanTime;
-      util.fetchJSON("/api/v1/snapshot/latest").then(function(snap) {
-        _snapshotData = snap;
-        if (_renderFn) _renderFn();
-      }).catch(function() {});
-    } else {
-      if (!_lastScanTime) _lastScanTime = scanTime;
-    }
-
-    if (scanRunning !== _wasScanRunning) {
-      var wasRunning = _wasScanRunning;
-      _wasScanRunning = scanRunning;
-      _scanInProgress = scanRunning;
-      polling._startPoll();
-      if (wasRunning && !scanRunning) {
-        _lastScanTime = scanTime;
-        util.fetchJSON("/api/v1/snapshot/latest").then(function(snap) {
-          _snapshotData = snap;
-          if (_renderFn) _renderFn();
-        }).catch(function() {});
-      } else if (_renderFn) {
-        _renderFn();
-      }
-    }
-  }).catch(function() {});
   _lastFetchTime = Date.now();
+  if (_loadFailed) { polling.loadAll(true); return; }
+  loadStatus().then(function(d) {
+    /* No snapshot yet: the first scan has just finished. */
+    var newScan = d.last_scan && (d.last_scan !== _lastScanTime || !_snapshotData);
+    var toggled = takeStatus(d);
+    if (newScan) return loadSnapshot().then(function() { if (_renderFn) _renderFn(); });
+    if (toggled && _renderFn) _renderFn();
+  }).catch(function() { _loadFailed = true; });
 };
 
 polling._startPoll = function() {
@@ -275,12 +285,17 @@ polling._startPoll = function() {
   _pollTimer = setInterval(polling._pollStatus, ms);
 };
 
-polling.loadAll = function() {
+/* What fails to load keeps its last value: old numbers with a notice beat
+   no numbers, which look like a healthy server. quiet leaves the page alone
+   when nothing new came in. */
+polling.loadAll = function(quiet) {
+  var ok = function() { return true; }, failed = function() { return false; };
   return Promise.all([
-    util.fetchJSON("/api/v1/status").then(function(d) { _statusData = d; }).catch(function() { _statusData = null; }),
-    util.fetchJSON("/api/v1/snapshot/latest").then(function(d) { _snapshotData = d; }).catch(function() { _snapshotData = null; })
-  ]).then(function() {
-    if (_renderFn) _renderFn();
+    loadStatus().then(takeStatus).then(ok, failed),
+    loadSnapshot().then(ok, failed)
+  ]).then(function(loaded) {
+    _loadFailed = !(loaded[0] && loaded[1]);
+    if (_renderFn && (!quiet || loaded[0] || loaded[1])) _renderFn();
     _lastFetchTime = Date.now();
     var dot = document.getElementById("refresh-dot");
     if (dot) {
@@ -359,9 +374,14 @@ sections.findings = function(sn, st) {
   var h = '';
   h += '<div class="section-block" data-section="findings">';
   var findings = sn ? (sn.findings || []) : [];
-  h += '<div class="section-title">Findings (' + findings.length + ')</div>';
-  if (findings.length === 0) {
-    h += '<div class="empty"><div class="empty-icon">&#9989;</div>No findings yet. Run a scan to check your NAS health.</div>';
+  h += '<div class="section-title">Findings' + (sn ? ' (' + findings.length + ')' : '') + '</div>';
+  if (!sn) {
+    var why = "Not scanned yet. Run a scan to check this server.";
+    if (!st || st.last_scan) why = "The findings could not be loaded.";
+    else if (st.scan_running) why = "The first scan is running. What it finds will show up here.";
+    h += '<div class="empty">' + why + '</div>';
+  } else if (findings.length === 0) {
+    h += '<div class="empty"><div class="empty-icon">&#9989;</div>The last scan found no problems.</div>';
   } else {
     var dismissed = (st && st.dismissed_findings) ? st.dismissed_findings : [];
     var visibleFindings = findings.filter(function(f) { return dismissed.indexOf(f.title) === -1; });
@@ -828,6 +848,8 @@ sections.backup = function(sn, st) {
   var borgConfigured = (st && st.backup_monitor && st.backup_monitor.borg_count) || 0;
   var duplicacyConfigured = (st && st.backup_monitor && st.backup_monitor.duplicacy_count) || 0;
   var anyConfigured = (borgConfigured + duplicacyConfigured) > 0;
+  /* Without a scan there is no telling whether backups are monitored. */
+  if (!sn && !anyConfigured) return '';
   /* Duplicacy reason → severity mapping (PRD #310 §4 / issue #314).
      Mirrors the dashboard widget contract for the new per-provider
      reason set. ok=success, no_snapshots_yet=info, stale=warning,
@@ -1142,7 +1164,7 @@ sections.speedtest = function(sn) {
     h += plainTitle;
     h += '<div style="' + panelStyle + ';font-size:13px;color:var(--text-tertiary)">';
     h +=   livePanel;
-    h +=   '<div data-speedtest-summary>No speed test results yet.</div>';
+    h +=   '<div data-speedtest-summary>' + (!sn && _loadFailed ? 'The results could not be loaded.' : 'No speed test results yet.') + '</div>';
     h += '</div>';
     h += '</div>';
   }
@@ -2327,6 +2349,7 @@ window.NasDashboard = {
     _onRenderComplete = cfg.onRenderComplete || null;
 
     // Load and start polling
+    if (window.NasLoad) NasLoad.onRetry(function() { polling.loadAll(); });
     polling.loadAll().then(function() {
       polling._startPoll();
     });
