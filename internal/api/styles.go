@@ -74,7 +74,7 @@ a:hover { color:var(--accent-hover) }
 
 /* ── Header ─────────────────────────────────────────────────── */
 .header {
-  display:flex; align-items:center; justify-content:space-between;
+  display:flex; flex-wrap:wrap; gap:12px 16px; align-items:center; justify-content:space-between;
   padding:16px 0; margin-bottom:24px; border-bottom:1px solid var(--border);
 }
 .header-left { display:flex; align-items:center; gap:16px }
@@ -481,9 +481,16 @@ body.theme-clean .sort-pill.active { color:rgba(0,0,0,0.7); background:rgba(0,0,
 .health-summary .dot-warn { background:var(--amber) }
 .health-summary .dot-crit { background:var(--red) }
 
+/* On its one line the slogan pushed the page title and the links off the
+   side of phones and tablets. */
+@media(max-width:1050px) {
+  .logo-slogan { display:none }
+}
 @media(max-width:768px) {
   .form-row { grid-template-columns:1fr }
   .header { flex-direction:column; gap:12px; align-items:flex-start }
+  .header-left { flex-wrap:wrap }
+  .logo { white-space:nowrap }
   .nav-links { flex-wrap:wrap }
   .summary-bar { flex-direction:column }
   .sort-bar { flex-wrap:wrap }

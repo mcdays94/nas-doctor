@@ -67,6 +67,9 @@ body.theme-clean .access-confirm{background:rgba(0,0,0,0.02)}
 .access-tag.refused{background:rgba(220,38,38,0.12);color:var(--red)}
 body.theme-clean .access-tag{background:rgba(0,0,0,0.06)}
 .access-clients-block{margin-top:18px;padding-top:14px;border-top:1px solid var(--border)}
+.section-toggles{display:grid;grid-template-columns:1fr 1fr;gap:10px 24px;margin-top:12px}
+.section-options{margin-top:12px;padding-top:12px;border-top:1px solid var(--border)}
+@media (max-width:640px){.section-options{grid-column:1/-1}}
 @media (max-width:640px){.access-row{flex-direction:column;align-items:flex-start}}
 .load-error{display:none;align-items:center;justify-content:space-between;gap:12px;margin:0 0 16px;padding:12px 16px;border:1px solid var(--red);border-radius:var(--radius);background:rgba(220,38,38,0.08);font-size:13px}
 </style>
@@ -847,7 +850,7 @@ body.theme-clean .access-tag{background:rgba(0,0,0,0.06)}
   <div class="card" id="card-sections">
     <div class="card-title">Dashboard Sections</div>
     <div class="card-desc">Toggle which sections appear on the dashboard. Disabled sections are hidden but data is still collected.</div>
-    <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px 24px;margin-top:12px">
+    <div class="section-toggles">
       <div class="toggle-wrap"><div class="toggle on" id="sec-findings" onclick="this.classList.toggle('on');saveSettings()"><div class="toggle-knob"></div></div><span class="toggle-label">Findings</span></div>
       <div class="toggle-wrap"><div class="toggle on" id="sec-disk" onclick="this.classList.toggle('on');saveSettings()"><div class="toggle-knob"></div></div><span class="toggle-label">Disk Space</span></div>
       <div class="toggle-wrap"><div class="toggle on" id="sec-smart" onclick="this.classList.toggle('on');saveSettings()"><div class="toggle-knob"></div></div><span class="toggle-label">SMART Health</span></div>
@@ -864,10 +867,10 @@ body.theme-clean .access-tag{background:rgba(0,0,0,0.06)}
       <div class="toggle-wrap"><div class="toggle" id="sec-backup" onclick="this.classList.toggle('on');saveSettings()"><div class="toggle-knob"></div></div><span class="toggle-label">Backup Monitoring</span></div>
       <div class="toggle-wrap"><div class="toggle on" id="sec-speedtest" onclick="this.classList.toggle('on');saveSettings()"><div class="toggle-knob"></div></div><span class="toggle-label">Speed Test</span></div>
       <div class="toggle-wrap"><div class="toggle on" id="sec-processes" onclick="this.classList.toggle('on');saveSettings()"><div class="toggle-knob"></div></div><span class="toggle-label">Top Processes</span></div>
-      <div style="margin-top:12px;padding-top:12px;border-top:1px solid var(--border)">
+      <div class="section-options">
         <div class="toggle-wrap"><div class="toggle on" id="sec-merged-containers" onclick="this.classList.toggle('on');saveSettings()"><div class="toggle-knob"></div></div><span class="toggle-label">Merged Container View <span style="font-size:11px;color:var(--text2)">(combine Docker list + resource metrics into one section)</span></span></div>
         <div class="toggle-wrap" style="margin-top:8px"><div class="toggle on" id="sec-merged-drives" onclick="this.classList.toggle('on');saveSettings()"><div class="toggle-knob"></div></div><span class="toggle-label">Merged Drive View <span style="font-size:11px;color:var(--text2)">(combine SMART + storage into one card per drive)</span></span></div>
-        <div style="display:flex;align-items:center;gap:10px;margin-top:8px">
+        <div style="display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin-top:8px">
           <label class="form-label" style="margin:0;white-space:nowrap">Dashboard columns</label>
           <select id="sec-dash-columns" onchange="saveSettings()" style="padding:6px 10px;border-radius:6px;background:var(--input-bg,var(--elevated,#1a1a2e));color:var(--text,#e2e8f0);border:1px solid var(--border);font-size:13px">
             <option value="0">Auto (3 columns)</option>
