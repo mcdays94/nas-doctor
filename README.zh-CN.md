@@ -29,7 +29,7 @@
 
 ![NAS Doctor 仪表盘](screenshots/midnight-top.jpg)
 
-NAS Doctor 定期为服务器进行健康检查，分析 SMART 数据、磁盘使用情况、Docker 容器、GPU、网络速度、进程 CPU 使用率、内核日志、温度、ZFS 存储池、UPS 电源和 Unraid 奇偶校验情况。它会为诊断结果标明严重程度，通过关联分析定位根本原因，并提供可执行的建议（依据 Backblaze 硬盘故障率数据）。
+NAS Doctor 定期为服务器进行健康检查，分析 SMART 数据、磁盘使用情况、Docker 容器、GPU、网络速度、进程 CPU 使用率、内核日志、温度、UPS 电源和 Unraid 奇偶校验情况。它会为诊断结果标明严重程度，通过关联分析定位根本原因，并提供可执行的建议（依据 Backblaze 硬盘故障率数据）。
 
 ---
 
@@ -70,7 +70,7 @@ NAS Doctor 定期为服务器进行健康检查，分析 SMART 数据、磁盘�
 - **磁盘空间**：按挂载点显示空间使用情况，并根据预设阈值自动变色。
 - **系统**：CPU、内存、平均负载、I/O 等待、运行时长、平台识别、**CPU 封装温度** 和 **主板温度**（通过 `/sys/class/hwmon` 自动检测；在仪表盘顶部与 CPU、内存、I/O 指标并列，以按数值区间显示不同颜色的仪表组件展示；若系统未提供相应传感器，例如群晖 DSM，则自动隐藏）。
 - **Docker**：列出容器及其状态、运行时长。
-- **ZFS 存储池健康状态**：存储池状态、vdev 树、数据巡检（scrub）和数据重建（resilver）的状态、ARC 命中率、碎片率，以及包含压缩比的数据集列表。
+- **ZFS 存储池健康状态**（即将支持）：存储池状态、vdev 树、数据巡检（scrub）和数据重建（resilver）的状态、ARC 命中率、碎片率，以及包含压缩比的数据集列表。Docker 镜像不包含 `zpool` 和 `zfs` 工具，目前还无法读取 ZFS。
 - **UPS／电源**：通过 NUT 或 apcupsd（本地或远程）获取电池电量、负载、预计续航时间和功率；当 UPS 处于电池供电状态或电池电量不足时，发出严重级别的告警。
 - **网络**：网卡协商速率、状态和 MTU。
 - **日志**：筛选 dmesg 和 syslog 中的错误（ATA 错误、I/O 错误、介质错误）。
@@ -91,7 +91,7 @@ NAS Doctor 定期为服务器进行健康检查，分析 SMART 数据、磁盘�
 - 无 SSD 缓存 + I/O 等待偏高 + Docker 容器 → **I/O 资源不足**
 - 待重映射扇区 + 已重映射扇区 → **硬盘介质正在失效**
 - 已重映射扇区对应 Backblaze 数据中 12.0 倍的故障率 → **立即更换**
-- ZFS 存储池处于 DEGRADED 状态，且有 REMOVED 的 vdev → **已无冗余保护，需要更换硬盘**
+- ZFS 存储池处于 DEGRADED 状态，且有 REMOVED 的 vdev → **已无冗余保护，需要更换硬盘**（即将支持）
 - UPS 使用电池供电且剩余续航时间较短 → **启动安全关机流程（graceful shutdown）**
 - 操作系统版本严重过时 → **存在安全漏洞风险**
 - 以及更多规则……
@@ -494,7 +494,7 @@ services:
 > - 访问 SMART **需要启用特权模式**。
 > - **挂载 `/dev:/dev:ro`** 以访问 SMART 设备，挂载 **`/sys:/sys:ro`** 以获取 GPU 遥测数据。
 > - **`/dev/dri`** 设备直通可启用 Intel 核显监控（使用率、温度、功率）。
-> - ZFS 存储池健康状态、数据巡检状态、ARC 命中率和数据集列表会自动生效。
+> - 目前还无法监控 ZFS 存储池：镜像不包含 `zpool` 和 `zfs` 工具。在支持之前，请使用 TrueNAS 自带的存储池告警。
 > - 挂载 `/mnt`，即可查看所有存储池／数据集的空间使用情况。
 > - 从 `/etc/version` 或 `/etc/os-release` 检测 TrueNAS 版本，无需 API 认证。
 > - 奇偶校验分析仅适用于 Unraid，在 TrueNAS 上会自动跳过。
@@ -785,7 +785,7 @@ nasdoctor_ups_input_voltage / _output_voltage / _load_percent
 nasdoctor_ups_runtime_minutes / _wattage_watts / _temperature_celsius
 nasdoctor_ups_on_battery / _low_battery
 
-# ZFS（存储池标签：pool；数据集标签：dataset+pool）
+# ZFS（Docker 镜像目前不提供数据；存储池标签：pool；数据集标签：dataset+pool）
 nasdoctor_zfs_pool_healthy / _used_bytes / _total_bytes / _used_percent
 nasdoctor_zfs_pool_fragmentation_percent / _scan_percent / _scan_errors
 nasdoctor_zfs_pool_read_errors / _write_errors / _checksum_errors
@@ -855,7 +855,7 @@ nasdoctor_collection_duration_seconds / _last_collection_timestamp
 |---|---|---|
 | **Unraid** | ✅ 已测试 | 奇偶校验分析、阵列状态、硬盘标签、操作系统更新检查；维护者每日实际使用。 |
 | **群晖 DSM** | ⚠️ 社区已测试 | `/volume<#>` 检测、`/dev/mapper/cachedev_*` 支持、SMART 健康状态解析。 |
-| **TrueNAS SCALE** | ⚠️ 未测试 | 已内置 ZFS 存储池健康监控，但尚未在真实硬件上验证。 |
+| **TrueNAS SCALE** | ⚠️ 未测试 | 即将支持 ZFS 存储池健康监控，镜像目前还无法读取存储池。 |
 | **Proxmox VE** | ⚠️ 社区已测试 | PVE REST API 集成，包含集群、节点、VM／LXC 视图；作为多服务器监控中的远程实例实际使用。 |
 | **Kubernetes**（k3s / k8s） | ⚠️ 社区已测试 | 集群内自动检测、ServiceAccount 和 ClusterRole 认证；已在 k3s 上测试。 |
 | **QNAP QTS** | ⚠️ 未测试 | 预计可通过 Container Station 运行。 |

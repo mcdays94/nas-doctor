@@ -27,7 +27,7 @@
 
 ![NAS Doctor Dashboard](screenshots/midnight-top.jpg)
 
-NAS Doctor runs periodic health checks on your server — analyzing SMART data, disk usage, Docker containers, GPU, network speed, process CPU, kernel logs, temperatures, ZFS pools, UPS power, and Unraid parity — then surfaces findings with clear severity ratings, root-cause correlation, and actionable recommendations backed by Backblaze failure rate data.
+NAS Doctor runs periodic health checks on your server — analyzing SMART data, disk usage, Docker containers, GPU, network speed, process CPU, kernel logs, temperatures, UPS power, and Unraid parity — then surfaces findings with clear severity ratings, root-cause correlation, and actionable recommendations backed by Backblaze failure rate data.
 
 ---
 
@@ -61,7 +61,7 @@ NAS Doctor runs periodic health checks on your server — analyzing SMART data, 
 - **Disk Space**: Usage per mount point with color-coded thresholds
 - **System**: CPU, memory, load average, I/O wait, uptime, platform detection, **CPU package temperature**, **mainboard temperature** (auto-detected via `/sys/class/hwmon`; rendered as colour-coded gauges in the dashboard header alongside CPU/Mem/I/O; gracefully hidden when no sensors are exposed, e.g. on Synology DSM)
 - **Docker**: Container listing with status and uptime
-- **ZFS Pool Health**: Pool state, vdev tree, scrub/resilver status, ARC hit rate, fragmentation, dataset listing with compression ratios
+- **ZFS Pool Health** (coming): Pool state, vdev tree, scrub/resilver status, ARC hit rate, fragmentation, dataset listing with compression ratios. The Docker image can't read ZFS yet, because it doesn't include the `zpool` and `zfs` tools
 - **UPS / Power**: Battery level, load, runtime, wattage via NUT or apcupsd (local or remote) — with critical alerts for on-battery and low-battery events
 - **Network**: Interface speed negotiation, state, MTU
 - **Logs**: Filtered dmesg and syslog errors (ATA errors, I/O errors, medium errors)
@@ -80,7 +80,7 @@ NAS Doctor runs periodic health checks on your server — analyzing SMART data, 
 - No SSD cache + high I/O wait + Docker containers → **I/O starvation**
 - Pending sectors + reallocated sectors → **Failing drive media**
 - Reallocated sectors at Backblaze 12.0x failure rate → **Replace immediately**
-- ZFS pool DEGRADED with REMOVED vdev → **No redundancy, replace disk**
+- ZFS pool DEGRADED with REMOVED vdev → **No redundancy, replace disk** (coming, with ZFS support in the Docker image)
 - UPS on battery with low runtime → **Initiate graceful shutdown**
 - OS significantly out of date → **Security vulnerability risk**
 - And more...
@@ -519,7 +519,7 @@ Then open `http://your-truenas-ip:8060`.
 > - **Privileged mode is required** for SMART access
 > - **Mount `/dev:/dev:ro`** for SMART device access and **`/sys:/sys:ro`** for GPU telemetry
 > - **`/dev/dri`** device passthrough enables Intel iGPU monitoring (usage, temperature, power)
-> - ZFS pool health, scrub status, ARC hit rate, and dataset listing work automatically
+> - ZFS pools are not monitored yet: the image doesn't include the `zpool` and `zfs` tools. Until it does, rely on TrueNAS's own pool alerts
 > - Mount `/mnt` to see all pool/dataset storage usage
 > - TrueNAS version is detected from `/etc/version` or `/etc/os-release` — no API auth needed
 > - Parity analysis is Unraid-specific and will be skipped automatically
@@ -799,7 +799,7 @@ nasdoctor_ups_input_voltage / _output_voltage / _load_percent
 nasdoctor_ups_runtime_minutes / _wattage_watts / _temperature_celsius
 nasdoctor_ups_on_battery / _low_battery
 
-# ZFS (labels: pool for pools, dataset+pool for datasets)
+# ZFS (no data from the Docker image yet; labels: pool for pools, dataset+pool for datasets)
 nasdoctor_zfs_pool_healthy / _used_bytes / _total_bytes / _used_percent
 nasdoctor_zfs_pool_fragmentation_percent / _scan_percent / _scan_errors
 nasdoctor_zfs_pool_read_errors / _write_errors / _checksum_errors
@@ -867,7 +867,7 @@ nasdoctor_collection_duration_seconds / _last_collection_timestamp
 |---|---|---|
 | **Unraid** | ✅ Tested | Parity analysis, array status, disk labels, OS update check; dogfooded daily |
 | **Synology DSM** | ⚠️ Community tested | `/volume<#>` detection, `/dev/mapper/cachedev_*` support, SMART health parsing |
-| **TrueNAS SCALE** | ⚠️ Untested | ZFS pool health support built-in, but not yet validated on real hardware |
+| **TrueNAS SCALE** | ⚠️ Untested | ZFS pool health is coming, the image can't read pools yet |
 | **Proxmox VE** | ⚠️ Community tested | PVE REST API integration with cluster + node + VM/LXC views; dogfooded as a fleet peer |
 | **Kubernetes** (k3s / k8s) | ⚠️ Community tested | In-cluster auto-detection, ServiceAccount + ClusterRole auth; tested on k3s |
 | **QNAP QTS** | ⚠️ Untested | Should work via Container Station |
