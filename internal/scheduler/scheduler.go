@@ -155,6 +155,7 @@ type Scheduler struct {
 	running bool
 	stop    chan struct{}
 	restart chan time.Duration // signal to update interval
+	scanNow chan struct{}      // the Run Scan button
 	backup  BackupConfig
 }
 
@@ -191,6 +192,7 @@ func New(
 		serviceChecks: []internal.ServiceCheckConfig{},
 		stop:          make(chan struct{}),
 		restart:       make(chan time.Duration, 1),
+		scanNow:       make(chan struct{}, 1),
 		// Default matches defaultSettings().SMART.MaxAgeDays (#237).
 		// Callers that want a different value (or zero to disable)
 		// should call SetSMARTMaxAgeDays after construction.
@@ -245,6 +247,9 @@ func (s *Scheduler) Start() {
 			select {
 			case <-ticker.C:
 				s.runWithRecover("main-scan", s.RunOnce)
+			case <-s.scanNow:
+				s.runWithRecover("main-scan", s.scanEverything)
+				ticker.Reset(s.dispatcher.FastestInterval())
 			case newInterval := <-s.restart:
 				ticker.Stop()
 				// The `restart` channel carries a GLOBAL scan_interval
@@ -637,6 +642,23 @@ func (s *Scheduler) UpdateInterval(d time.Duration) {
 // Stop halts the scheduler.
 func (s *Scheduler) Stop() {
 	close(s.stop)
+}
+
+// ScanNow asks for a scan right away. The next scheduled one follows an interval
+// after it.
+func (s *Scheduler) ScanNow() {
+	select {
+	case s.scanNow <- struct{}{}:
+	default: // one is waiting to start
+	}
+}
+
+// scanEverything runs every subsystem, also the ones that are not due yet.
+// Whoever asks for a scan may have just fixed a cable and wants to see whether
+// the drive answers again.
+func (s *Scheduler) scanEverything() {
+	s.dispatcher.Reset()
+	s.RunOnce()
 }
 
 // RunOnce performs a single collection + analysis + notify cycle.

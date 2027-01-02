@@ -352,6 +352,24 @@ func TestDrives_StopsAnswering(t *testing.T) {
 	wantTitles(t, "answers again", lab.openAlerts(), "Pending Sectors on /dev/sdc (WD80)")
 }
 
+// After fixing a cable, people press Run Scan. That used to leave out the
+// drives until it was their turn again.
+func TestDrives_RunScanReadsThemAgain(t *testing.T) {
+	sick := healthy("/dev/sdc", "S1")
+	lab := newDriveLab(t, sick)
+	lab.scan()
+	sick.dead = "Input/output error"
+	lab.scan()
+	since := lab.now
+	sick.dead = ""
+	wantTitles(t, "before its turn", titles(lab.scanAfter(time.Minute)), stopped(since, "/dev/sdc"))
+
+	lab.s.running = true // this scan would look at the computer that runs the tests
+	lab.s.scanEverything()
+	lab.s.running = false
+	wantTitles(t, "after Run Scan", titles(lab.scanAfter(time.Minute)))
+}
+
 func TestDrives_Disappears(t *testing.T) {
 	here, lost := healthy("/dev/sdb", "S2"), failing("/dev/sdc", "S1")
 	lab := newDriveLab(t, here, lost)

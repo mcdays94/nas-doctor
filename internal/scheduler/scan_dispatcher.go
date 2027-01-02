@@ -207,6 +207,13 @@ func (d *ScanDispatcher) MarkRan(subsystem string, when time.Time) {
 	d.mu.Unlock()
 }
 
+// Reset makes every subsystem due on the next Tick.
+func (d *ScanDispatcher) Reset() {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	clear(d.lastRun)
+}
+
 // LastRunMap returns a copy of the per-subsystem lastRun timestamps.
 // Safe to hand to the API layer for JSON serialization. Zero-value
 // timestamps are omitted — they represent "never ran" and serialize

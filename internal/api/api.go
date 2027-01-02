@@ -714,7 +714,7 @@ func (s *Server) handleTriggerScan(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusConflict, map[string]string{"error": "scan already in progress"})
 		return
 	}
-	go s.scheduler.RunOnce()
+	s.scheduler.ScanNow()
 	writeJSON(w, http.StatusAccepted, map[string]string{"status": "scan started"})
 }
 
