@@ -318,7 +318,7 @@ body.theme-clean .mini-stat{background:rgba(0,0,0,0.04)}
       var totalGB = 0;
       for(var i=0;i<sm.length;i++){
         totalGB += (sm[i].size_gb||0);
-        if(!sm[i].health_passed||sm[i].pending_sectors>4||sm[i].reallocated_sectors>19) n.summary.drives_critical++;
+        if(!sm[i].health_passed||NasDrive.silent(sm[i])||sm[i].pending_sectors>4||sm[i].reallocated_sectors>19) n.summary.drives_critical++;
         else if(sm[i].reallocated_sectors>0||sm[i].pending_sectors>0) n.summary.drives_warning++;
         else n.summary.drives_healthy++;
       }

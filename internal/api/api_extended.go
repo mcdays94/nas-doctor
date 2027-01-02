@@ -2493,10 +2493,21 @@ func (s *Server) handleSMARTTrends(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// A drive that stopped answering has no trend, and advice to keep an eye on
+	// it would contradict its finding.
+	silent := make(map[string]bool)
+	if snap := s.latestSnapshot(); snap != nil {
+		for _, d := range snap.SMART {
+			if d.Silent() {
+				silent[d.Serial] = true
+			}
+		}
+	}
+
 	trends := make([]smartTrendDrive, 0, len(disks))
 	for _, disk := range disks {
 		history, err := s.store.GetDiskHistory(disk.Serial, 120)
-		if err != nil || len(history) < 2 {
+		if err != nil || len(history) < 2 || silent[disk.Serial] {
 			continue
 		}
 		first := history[0]

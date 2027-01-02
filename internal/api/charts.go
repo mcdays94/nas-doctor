@@ -1320,6 +1320,43 @@ window.NasLoad = {
 })();
 
 /* ================================================================
+   NasDrive — Drives that the last scan did not read.
+   They stay in the list with their last reading, from "read_at".
+   "unread" says why there is no newer one.
+   ================================================================ */
+(function(){
+"use strict";
+
+/* A silent drive should have answered, and did not. */
+function silent(d) {
+  return !!d.unread && (d.unread.state === "no_answer" || d.unread.state === "missing");
+}
+
+function ago(iso) {
+  var minutes = Math.max(0, Date.now() - new Date(iso).getTime()) / 60000;
+  if (minutes < 60) return Math.round(minutes) + "m ago";
+  return minutes < 48 * 60 ? Math.round(minutes / 60) + "h ago" : Math.round(minutes / 1440) + "d ago";
+}
+
+function day(iso) {
+  return new Date(iso).toLocaleDateString([], { day: "numeric", month: "short" });
+}
+
+/* What to say about an unread drive. Null for a drive that was read. */
+function state(d) {
+  if (!d.unread) return null;
+  switch (d.unread.state) {
+    case "asleep":    return { word: "Asleep", tag: "asleep, read " + ago(d.read_at), tone: "info" };
+    case "no_answer": return { word: "No answer", tag: "no answer since " + day(d.unread.since), tone: "crit" };
+    case "missing":   return { word: "Gone", tag: "gone since " + day(d.unread.since), tone: "crit" };
+    default:          return { word: "No access", tag: "no access, read " + ago(d.read_at), tone: "warn" };
+  }
+}
+
+window.NasDrive = { silent: silent, state: state };
+})();
+
+/* ================================================================
    NasDrag — Pointer-based section reorder for dashboard columns.
    Sections lift and follow the cursor; others animate to fill the gap.
    ================================================================ */
@@ -1766,9 +1803,14 @@ function sortDrives(drives, sortKey) {
   var p = parseSort(sortKey);
   var dir = p.rev ? -1 : 1;
   if (p.key === "health") {
-    drives.sort(function(a, b) { return dir * ((a.health_passed ? 1 : 0) - (b.health_passed ? 1 : 0)); });
+    var health = function(d) { return NasDrive.silent(d) ? 0 : d.health_passed ? 2 : 1; };
+    drives.sort(function(a, b) { return dir * (health(a) - health(b)); });
   } else if (p.key === "temp") {
-    drives.sort(function(a, b) { return dir * ((b.temperature_c || 0) - (a.temperature_c || 0)); });
+    drives.sort(function(a, b) {
+      /* How warm an unread drive is now is not known, so those go last. */
+      if (!a.unread !== !b.unread) return a.unread ? 1 : -1;
+      return dir * ((b.temperature_c || 0) - (a.temperature_c || 0));
+    });
   } else if (p.key === "age") {
     drives.sort(function(a, b) { return dir * ((b.power_on_hours || 0) - (a.power_on_hours || 0)); });
   } else if (p.key === "size") {

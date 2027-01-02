@@ -57,6 +57,7 @@ NAS Doctor runs periodic health checks on your server — analyzing SMART data, 
 
 ### Diagnostics
 - **SMART Health**: Per-drive health, temperature, reallocated sectors, pending sectors, UDMA CRC errors, power-on hours, ATA port mapping, with **Backblaze failure-rate thresholds** (Q4-2025 data, 337k+ drives). By default, NAS Doctor respects drive standby and skips spun-down drives rather than waking them for SMART reads — history will show gaps for drives that spin down, which is intentional (reduces wear). Flip **Wake drives for SMART check** in Settings → Advanced to restore every-cycle polling (v0.9.4 behaviour).
+- **Silent drives** (from v0.12.0): A sleeping drive keeps its last reading, with its date, and its findings stay open. A drive that stops answering or disappears stays in the list and gets a critical finding of its own
 - **Historical Sparklines**: CPU, memory, I/O wait, and per-drive temperature trends inline on the dashboard
 - **Disk Space**: Usage per mount point with color-coded thresholds
 - **System**: CPU, memory, load average, I/O wait, uptime, platform detection, **CPU package temperature**, **mainboard temperature** (auto-detected via `/sys/class/hwmon`; rendered as colour-coded gauges in the dashboard header alongside CPU/Mem/I/O; gracefully hidden when no sensors are exposed, e.g. on Synology DSM)
@@ -719,7 +720,7 @@ All configurable from the web UI at `/settings`, organized with a sticky section
 | `/api/v1/sparklines` | GET | Condensed system + SMART history for charts |
 | `/api/v1/history/system` | GET | System metrics history (CPU, memory, I/O) |
 | `/api/v1/disks` | GET | List all drives with SMART data |
-| `/api/v1/disks/{serial}` | GET | Per-drive detail with full SMART history |
+| `/api/v1/disks/{serial}` | GET | Per-drive detail with full SMART history. From v0.12.0, `current.unread` says why the last scan did not read the drive, and `current.read_at` is the time of its last reading |
 | `/api/v1/disk-usage-history` | GET | Disk usage history per mount |
 | `/api/v1/capacity-forecast` | GET | Fill-rate forecast per mount |
 | `/api/v1/replacement-plan` | GET | Drive replacement plan (urgency, risk factors, cost) |
@@ -781,6 +782,8 @@ nasdoctor_system_cpu_temp_celsius / _mobo_temp_celsius   # 0 when no sensor avai
 nasdoctor_disk_used_bytes / _total_bytes / _used_percent
 
 # SMART (labels: device, model, serial) — 11 gauges per drive
+# From v0.12.0, a drive that is asleep or silent has no _temperature_celsius, and
+# _healthy is 0 for a drive that stopped answering
 nasdoctor_smart_healthy / _temperature_celsius / _temperature_max_celsius
 nasdoctor_smart_reallocated_sectors / _pending_sectors / _offline_uncorrectable
 nasdoctor_smart_udma_crc_errors / _command_timeout / _spin_retry_count
