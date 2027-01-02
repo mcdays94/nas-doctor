@@ -94,6 +94,7 @@ const SpeedTestIntervalDisabled time.Duration = -1
 // Scheduler periodically runs diagnostic collections and analysis.
 type Scheduler struct {
 	collector         *collector.Collector
+	drives            driveReader // the collector, except in tests
 	store             storage.Store
 	notifier          *notifier.Notifier
 	metrics           *notifier.Metrics
@@ -168,6 +169,7 @@ func New(
 ) *Scheduler {
 	s := &Scheduler{
 		collector:         col,
+		drives:            col,
 		store:             store,
 		notifier:          notif,
 		metrics:           metrics,
@@ -665,7 +667,12 @@ func (s *Scheduler) RunOnce() {
 		s.logger.Error("collection failed", "error", err)
 		return
 	}
+	s.completeScan(snap)
+}
 
+// completeScan adds the subsystems that have their own schedule to a
+// snapshot, analyzes it, saves it and sends what is new.
+func (s *Scheduler) completeScan(snap *internal.Snapshot) {
 	// Phase 2: dispatch per-subsystem collectors per their configured
 	// cadence (issue #260 / PRD #239). The dispatcher's Tick decides
 	// which of the 6 configurable subsystems (SMART, Docker, Proxmox,
@@ -813,7 +820,7 @@ func (s *Scheduler) RunOnce() {
 func (s *Scheduler) runSubsystem(name string, snap *internal.Snapshot) {
 	switch name {
 	case "smart":
-		smart, standby, _ := s.collector.CollectSMART(snap.System.Platform)
+		smart, standby, err := s.drives.CollectSMART(snap.System.Platform)
 		snap.SMART = smart
 		snap.SMARTStandbyDevices = standby
 		// Stale-SMART force-wake (issue #238 / slice 1). Previously
@@ -830,9 +837,10 @@ func (s *Scheduler) runSubsystem(name string, snap *internal.Snapshot) {
 		if maxAgeDays > 0 {
 			staleChecker := NewStaleSMARTChecker(s.store, maxAgeDays, s.logger)
 			if stale := staleChecker.Check(snap); len(stale) > 0 {
-				staleChecker.Apply(snap, stale, s.collector.CollectSMARTForced)
+				staleChecker.Apply(snap, stale, s.drives.CollectSMARTForced)
 			}
 		}
+		s.rememberDrives(snap, errors.Is(err, collector.ErrNoDrives))
 	case "docker":
 		docker, _ := s.collector.CollectDocker()
 		snap.Docker = docker
@@ -884,6 +892,7 @@ func (s *Scheduler) carryForwardSubsystems(snap *internal.Snapshot, skipped []st
 		case "smart":
 			snap.SMART = prev.SMART
 			snap.SMARTStandbyDevices = prev.SMARTStandbyDevices
+			snap.SMARTNoAccess = prev.SMARTNoAccess
 		case "docker":
 			snap.Docker = prev.Docker
 		case "proxmox":

@@ -704,9 +704,14 @@ func (d *DB) SaveSnapshot(snap *internal.Snapshot) error {
 	return tx.Commit()
 }
 
-// saveSMARTHistory inserts a row per drive into smart_history within the given transaction.
+// saveSMARTHistory inserts a row into smart_history for each drive that was read
+// in this scan. The others are in the snapshot with an older reading, which has
+// its row already.
 func (d *DB) saveSMARTHistory(tx *sql.Tx, snap *internal.Snapshot) error {
 	for _, s := range snap.SMART {
+		if s.Unread != nil || (!s.ReadAt.IsZero() && !s.ReadAt.Equal(snap.Timestamp)) {
+			continue
+		}
 		_, err := tx.Exec(
 			`INSERT INTO smart_history (snapshot_id, device, serial, model, temperature, reallocated, pending, offline_uncorrectable, udma_crc, command_timeout, power_on_hours, health_passed, timestamp)
 			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -2625,6 +2630,47 @@ func (d *DB) GetLastSMARTCollectedAt(device string) (time.Time, bool, error) {
 		return time.Time{}, false, err
 	}
 	return ts, true, nil
+}
+
+// GetLastSMARTReading returns what a drive said when it was last read, or nil if
+// it never was. It goes by serial number, and by device name for a drive whose
+// serial number is not known.
+func (d *DB) GetLastSMARTReading(serial, device string) (*internal.SMARTInfo, error) {
+	column, value := "serial", serial
+	if serial == "" {
+		column, value = "device", device
+	}
+	var data string
+	var readAt time.Time
+	err := d.db.QueryRow(
+		`SELECT s.data, h.serial, h.device, h.timestamp
+		 FROM smart_history h JOIN snapshots s ON s.id = h.snapshot_id
+		 WHERE h.`+column+` = ?
+		 ORDER BY h.timestamp DESC
+		 LIMIT 1`,
+		value,
+	).Scan(&data, &serial, &device, &readAt)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var snap struct {
+		SMART []internal.SMARTInfo `json:"smart"`
+	}
+	if err := json.Unmarshal([]byte(data), &snap); err != nil {
+		return nil, err
+	}
+	for _, drive := range snap.SMART {
+		if drive.Serial == serial && drive.Device == device {
+			if drive.ReadAt.IsZero() {
+				drive.ReadAt = readAt
+			}
+			return &drive, nil
+		}
+	}
+	return nil, nil
 }
 
 // ---------- System history ----------

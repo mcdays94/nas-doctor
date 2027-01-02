@@ -128,9 +128,11 @@ func (c *StaleSMARTChecker) Check(snap *internal.Snapshot) []string {
 //   - Any SMARTInfo the callback returns is appended to snap.SMART
 //     and the corresponding device is removed from
 //     snap.SMARTStandbyDevices (the drive is no longer asleep).
+//   - A drive that did not wake up comes back with Unread set. It leaves
+//     the standby list too: a sleeping drive answers this question.
 //   - A callback error is logged at ERROR but does NOT abort. Devices
-//     whose force-read failed remain in snap.SMARTStandbyDevices
-//     (they're still considered asleep; we just don't have fresh data).
+//     that the callback returned nothing about remain in
+//     snap.SMARTStandbyDevices.
 //   - A nil callback is a no-op (defensive guard — the scheduler
 //     always wires a real callback in production, but a mis-wire
 //     shouldn't panic).
@@ -181,10 +183,8 @@ func (c *StaleSMARTChecker) Apply(snap *internal.Snapshot, devices []string, fn 
 		return
 	}
 
-	// Merge fresh entries into snap.SMART. Replace existing entries
-	// for the same device (defensive — snap.SMART shouldn't contain
-	// standby devices, but if a future change adds a "standby marker"
-	// entry we still want to overwrite cleanly).
+	// Merge fresh entries into snap.SMART. They replace the entries that
+	// said these drives were asleep.
 	freshByDevice := make(map[string]internal.SMARTInfo, len(results))
 	for _, r := range results {
 		freshByDevice[r.Device] = r

@@ -260,8 +260,9 @@ func (c *Collector) CollectSMARTForced(devices []string) ([]internal.SMARTInfo, 
 // cadence.
 
 // CollectSMART performs the SMART subsystem pass. Returns the per-
-// drive SMARTInfo list, the device names that were in standby (so
-// the scheduler's StaleSMARTChecker can evaluate max-age), and any
+// drive SMARTInfo list, in which drives that could not be read have
+// Unread set, the device names that were in standby (so the
+// scheduler's StaleSMARTChecker can evaluate max-age), and any
 // error surfaced by the underlying collector. Platform-specific
 // array-slot enrichment for Unraid is applied here so the wrapper
 // produces the same shape as the monolithic Collect() path.

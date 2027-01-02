@@ -99,9 +99,9 @@ func (s *Scheduler) reportedOn(r alertRoute, drivesAsleep bool) map[string]stora
 	}
 	var gone []string
 	for key, last := range reported {
-		// A sleeping drive is not read, so its problems are missing from the
-		// scan without being solved.
-		if last.Cleared || open[key] || (drivesAsleep && needsDriveData(key)) {
+		// Nobody knows how warm a sleeping drive is, so its heat is missing
+		// from the scan without being solved.
+		if last.Cleared || open[key] || (drivesAsleep && aboutHeat(key)) {
 			continue
 		}
 		last.Cleared = true
@@ -191,13 +191,9 @@ func notificationKey(f internal.Finding) string {
 	return string(f.Category) + "|" + string(f.Severity) + "|" + problem
 }
 
-// needsDriveData reports whether a problem can only be seen while its drive
-// is awake.
-func needsDriveData(key string) bool {
-	category, problem, _ := strings.Cut(key, "|")
-	_, problem, _ = strings.Cut(problem, "|")
-	return category == string(internal.CategorySMART) ||
-		category == string(internal.CategoryThermal) ||
-		strings.HasPrefix(problem, "root cause: ") ||
-		strings.HasPrefix(problem, "correlation: ")
+// aboutHeat reports whether a problem comes from how warm the drives are. All
+// else that NAS Doctor knows about a drive stays in the scan while it sleeps.
+func aboutHeat(key string) bool {
+	return strings.HasPrefix(key, string(internal.CategoryThermal)+"|") ||
+		strings.Contains(key, "|correlation: high temperatures ")
 }

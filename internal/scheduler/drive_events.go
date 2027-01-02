@@ -41,6 +41,8 @@ func resolveSlotKey(d internal.SMARTInfo) string {
 //     wait for the replacement to arrive. State is left unchanged.
 //   - If a slot's serial differs from the stored value, one event is
 //     emitted and the state row is updated.
+//   - A drive that was not read does not count. Some of those can only be
+//     told by their device name, and names move when the server restarts.
 //
 // `platform` is stamped onto new drive_events rows for filtering in
 // cross-platform deployments.
@@ -55,7 +57,7 @@ func detectDriveReplacements(store storage.DriveEventStore, platform string, sca
 
 	for _, d := range scan {
 		slotKey := resolveSlotKey(d)
-		if slotKey == "" || d.Serial == "" {
+		if d.Unread != nil || slotKey == "" || d.Serial == "" {
 			// Can't track a slot we can't identify. Skip.
 			continue
 		}

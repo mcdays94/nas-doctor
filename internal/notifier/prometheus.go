@@ -541,8 +541,10 @@ func (m *Metrics) Update(snap *internal.Snapshot) {
 	// ── SMART ──
 	for _, d := range snap.SMART {
 		l := prometheus.Labels{"device": d.Device, "model": sanitizeLabel(d.Model), "serial": d.Serial}
-		m.smartHealthy.With(l).Set(boolToFloat(d.HealthPassed))
-		m.smartTemp.With(l).Set(float64(d.Temperature))
+		m.smartHealthy.With(l).Set(boolToFloat(d.HealthPassed && !d.Silent()))
+		if d.Unread == nil { // else nobody knows how warm it is now
+			m.smartTemp.With(l).Set(float64(d.Temperature))
+		}
 		m.smartTempMax.With(l).Set(float64(d.TempMax))
 		m.smartReallocated.With(l).Set(float64(d.Reallocated))
 		m.smartPending.With(l).Set(float64(d.Pending))

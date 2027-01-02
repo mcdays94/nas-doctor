@@ -440,6 +440,11 @@ func (f *FakeStore) GetLastSMARTCollectedAt(_ string) (time.Time, bool, error) {
 	return time.Time{}, false, nil
 }
 
+// GetLastSMARTReading knows no drives. The tests about drives use a real DB.
+func (f *FakeStore) GetLastSMARTReading(_, _ string) (*internal.SMARTInfo, error) {
+	return nil, nil
+}
+
 func (f *FakeStore) GetAvgTempDuringRange(_, _ time.Time) (float64, float64, error) {
 	// TODO: implement for testing
 	return 0, 0, nil

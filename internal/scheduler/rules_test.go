@@ -185,3 +185,45 @@ func TestEvalSMART_ZeroMeansAny(t *testing.T) {
 		t.Errorf("power_hours_above with 0: %d findings, want 0", len(got))
 	}
 }
+
+// A drive that was not read keeps its last reading. Its temperature is no news,
+// its bad sectors still are, and a drive that stopped answering is as bad as one
+// that fails its own check.
+func TestRules_UnreadDrives(t *testing.T) {
+	drive := func(device string, temp int, state string) internal.SMARTInfo {
+		d := internal.SMARTInfo{Device: device, Serial: device[5:], Model: "WD80", HealthPassed: true, Temperature: temp, Pending: 1}
+		if state != "" {
+			d.Unread = &internal.UnreadDrive{State: state, Reason: "Input/output error"}
+		}
+		return d
+	}
+	snap := &internal.Snapshot{SMART: []internal.SMARTInfo{
+		drive("/dev/sda", 58, ""),
+		drive("/dev/sdb", 60, internal.DriveAsleep),
+		drive("/dev/sdc", 20, internal.DriveNoAnswer),
+		drive("/dev/sdd", 20, internal.DriveMissing),
+	}}
+	fired := func(category, condition, target, value string) string {
+		var ids []string
+		for _, f := range evaluateRule(internal.NotificationRule{Enabled: true, Category: category, Condition: condition, Target: target, Value: value}, snap) {
+			ids = append(ids, f.ID)
+		}
+		return strings.Join(ids, " ")
+	}
+	for _, tc := range []struct{ name, got, want string }{
+		{"hot drives", fired("disk_temp", "above", "", "55"), "rule:disk-temp:sda"},
+		{"average of the one drive that was read", fired("disk_temp", "avg_above", "", "55"), "rule:avg-disk-temp"},
+		{"pending sectors", fired("smart", "pending_above", "", "0"), "rule:smart-pending:sda rule:smart-pending:sdb rule:smart-pending:sdc rule:smart-pending:sdd"},
+		{"failing drives", fired("smart", "health_fails", "", ""), "rule:smart-silent:sdc rule:smart-silent:sdd"},
+		{"one failing drive", fired("smart", "health_fails", "sdd", ""), "rule:smart-silent:sdd"},
+	} {
+		if tc.got != tc.want {
+			t.Errorf("%s: got %q, want %q", tc.name, tc.got, tc.want)
+		}
+	}
+
+	snap.SMART = snap.SMART[1:]
+	if got := fired("disk_temp", "avg_above", "", "1"); got != "" {
+		t.Errorf("with no drive read there is no average, got %q", got)
+	}
+}

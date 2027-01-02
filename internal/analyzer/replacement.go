@@ -7,6 +7,7 @@ package analyzer
 import (
 	"fmt"
 	"math"
+	"slices"
 	"sort"
 
 	"github.com/mcdays94/nas-doctor/internal"
@@ -32,6 +33,7 @@ type DrivePlan struct {
 	SizeGB         float64            `json:"size_gb"`
 	HealthScore    int                `json:"health_score"`
 	HealthPassed   bool               `json:"health_passed"`
+	Silent         bool               `json:"silent,omitempty"` // no longer answers, so the estimates below say nothing
 	Urgency        ReplacementUrgency `json:"urgency"`
 	UrgencyLabel   string             `json:"urgency_label"`
 	RiskFactors    []string           `json:"risk_factors"`
@@ -183,6 +185,14 @@ func assessDrive(d internal.SMARTInfo, costPerTB float64) DrivePlan {
 
 	// Determine urgency
 	dp.Urgency, dp.UrgencyLabel = determineUrgency(dp)
+	if d.Silent() {
+		dp.Silent, dp.HealthScore, dp.RemainingYears = true, 0, 0
+		dp.Urgency, dp.UrgencyLabel = UrgencyReplaceNow, "Check its cables before you replace it"
+		if SilentDriveSeverity(d) != internal.SeverityCritical {
+			dp.Urgency, dp.UrgencyLabel = UrgencyMonitor, "Check its cable, or plug it in again"
+		}
+		dp.RiskFactors = slices.Insert(dp.RiskFactors, 0, "Stopped answering on "+d.Unread.Since.Local().Format("2 Jan 2006"))
+	}
 
 	// Cost estimate
 	if costPerTB > 0 {

@@ -6,7 +6,10 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -41,6 +44,13 @@ var errDriveInStandby = errors.New("drive in standby; skipped SMART read")
 // as failed drives (issue #206).
 var errDriveUnsupported = errors.New("device does not support SMART")
 
+// ErrNoDrives is returned when the server does not list a single drive, which
+// on a NAS means that the container can't see them.
+var ErrNoDrives = errors.New("no drives discovered")
+
+// collectSMART asks every drive for its SMART data. The list also has the
+// drives that could not be read. Those have Unread set and carry only what the
+// kernel knows about them. The second value names the drives that were asleep.
 func collectSMART(cfg SMARTConfig, logger *slog.Logger) ([]internal.SMARTInfo, []string, error) {
 	startedAt := time.Now()
 	devices := discoverDrives()
@@ -68,89 +78,157 @@ func collectSMART(cfg SMARTConfig, logger *slog.Logger) ([]internal.SMARTInfo, [
 				"duration", time.Since(startedAt).Round(time.Millisecond).String(),
 			)
 		}
-		return nil, nil, fmt.Errorf("no drives discovered")
+		return nil, nil, ErrNoDrives
 	}
 
-	var results []internal.SMARTInfo
+	var drives []internal.SMARTInfo
 	var standbyDevices []string
 	var lastErr error
-	var skipped, standby, unsupported int
+	var active, failed, unsupported int
 	for _, dev := range devices {
 		info, err := readSMARTDevice(dev, cfg.WakeDrives)
-		if err != nil {
-			if errors.Is(err, errDriveInStandby) {
-				// Expected when `-n standby` is in effect and the drive
-				// is spun down. Not an error; no history row created.
-				// Emit an INFO log so operators can see per-cycle which
-				// drives were skipped for standby (issue #202).
-				if logger != nil {
-					logger.Info("skipped SMART read: drive in standby", "device", dev)
-				}
-				standby++
-				// Issue #238: surface the standby device to the caller
-				// so the scheduler's StaleSMARTChecker can evaluate its
-				// age against Settings.SMART.MaxAgeDays.
-				standbyDevices = append(standbyDevices, dev)
-				continue
+		switch {
+		case err == nil:
+			drives = append(drives, info)
+			active++
+		case errors.Is(err, errDriveInStandby):
+			// Expected when `-n standby` is in effect and the drive
+			// is spun down. Not an error; no history row created.
+			// Emit an INFO log so operators can see per-cycle which
+			// drives were skipped for standby (issue #202).
+			if logger != nil {
+				logger.Info("skipped SMART read: drive in standby", "device", dev)
 			}
-			if errors.Is(err, errDriveUnsupported) {
-				// Classic cause: /dev/sda on Unraid is the boot flash
-				// and presents as "Unknown USB bridge". Not a failure
-				// — just a device that cannot expose SMART. Categorised
-				// separately from `failed` so the summary log doesn't
-				// alarm operators about a drive that isn't a drive
-				// (issue #206). Per-drive INFO log mirrors the standby
-				// pattern from #202 so operators can see which device
-				// was skipped and why without cross-referencing
-				// discoverDrives() output.
-				if logger != nil {
-					logger.Info("skipped SMART read: unsupported device",
-						"device", dev,
-						"reason", err.Error(),
-					)
-				}
-				unsupported++
-				continue
+			drives = append(drives, unreadDrive(dev, err))
+			// Issue #238: surface the standby device to the caller
+			// so the scheduler's StaleSMARTChecker can evaluate its
+			// age against Settings.SMART.MaxAgeDays.
+			standbyDevices = append(standbyDevices, dev)
+		case errors.Is(err, errDriveUnsupported):
+			// Classic cause: /dev/sda on Unraid is the boot flash
+			// and presents as "Unknown USB bridge". Not a failure
+			// — just a device that cannot expose SMART. Categorised
+			// separately from `failed` so the summary log doesn't
+			// alarm operators about a drive that isn't a drive
+			// (issue #206). Per-drive INFO log mirrors the standby
+			// pattern from #202 so operators can see which device
+			// was skipped and why without cross-referencing
+			// discoverDrives() output.
+			if logger != nil {
+				logger.Info("skipped SMART read: unsupported device",
+					"device", dev,
+					"reason", err.Error(),
+				)
 			}
+			unsupported++
+		default:
+			if logger != nil {
+				logger.Warn("SMART read failed", "device", dev, "reason", err.Error())
+			}
+			drives = append(drives, unreadDrive(dev, err))
 			lastErr = err
-			skipped++
-			continue
+			failed++
 		}
-		// Skip entries with no useful data (empty model = failed read)
-		if info.Model == "" && info.Serial == "" {
-			skipped++
-			continue
-		}
-		results = append(results, info)
 	}
 
-	// Per-cycle INFO summary (issue #203 + #206). `standby`, `unsupported`,
-	// and `skipped` are disjoint counters (each branch uses `continue`
-	// before incrementing exactly one), so the identity
-	//   total = active + standby + unsupported + failed
-	// holds by construction, where active=len(results) and
-	// failed=skipped. Emit this before any error-return paths below so
-	// the summary fires even when the cycle ultimately fails.
+	// Per-cycle INFO summary (issue #203 + #206). Each drive is counted
+	// once, so
+	//   total = active + standby + unsupported + failed.
+	// Emit this before any error-return paths below so the summary fires
+	// even when the cycle ultimately fails.
 	if logger != nil {
 		logger.Info("SMART collection complete",
 			"total", len(devices),
-			"active", len(results),
-			"standby", standby,
+			"active", active,
+			"standby", len(standbyDevices),
 			"unsupported", unsupported,
-			"failed", skipped,
+			"failed", failed,
 			"duration", time.Since(startedAt).Round(time.Millisecond).String(),
 		)
 	}
 
 	// If every discovered drive is in standby / unsupported and nothing
 	// else failed, that's a legitimate outcome (all disks asleep or the
-	// only thing discovered was an Unraid boot flash); return no error
-	// and an empty slice so the caller can persist an empty SMART
-	// snapshot rather than treating it as a collection failure.
-	if len(results) == 0 && lastErr != nil {
-		return nil, standbyDevices, fmt.Errorf("all %d drives failed SMART read (%d failed, %d standby, %d unsupported), last error: %w", len(devices), skipped, standby, unsupported, lastErr)
+	// only thing discovered was an Unraid boot flash), not an error.
+	if active == 0 && lastErr != nil {
+		return drives, standbyDevices, fmt.Errorf("all %d drives failed SMART read (%d failed, %d standby, %d unsupported), last error: %w", len(devices), failed, len(standbyDevices), unsupported, lastErr)
 	}
-	return results, standbyDevices, nil
+	return drives, standbyDevices, nil
+}
+
+// driveError says why a drive could not be read: one of the Drive... states
+// and, where there is one, smartctl's reason.
+type driveError struct {
+	state, reason string
+}
+
+func (e *driveError) Error() string { return e.reason }
+
+// unreadable tells a drive that does not answer from one that NAS Doctor was
+// not allowed to ask.
+func unreadable(device, reason string) error {
+	state := internal.DriveNoAnswer
+	switch {
+	case reason == "":
+		reason = "smartctl could not identify it"
+	case strings.Contains(reason, "Permission denied"), strings.Contains(reason, "Operation not permitted"):
+		state = internal.DriveNoAccess
+	case strings.Contains(reason, "No such device") && !inKernel(device):
+		// /dev in the container can still have an entry for a drive that is
+		// no longer there.
+		state = internal.DriveMissing
+	}
+	return &driveError{state, reason}
+}
+
+// unreadDrive describes a drive that could not be read. The kernel still knows
+// which drive it is, without having to ask or wake it.
+func unreadDrive(device string, err error) internal.SMARTInfo {
+	// Output that makes no sense is smartctl's fault, not the drive's.
+	unread := internal.UnreadDrive{State: internal.DriveNoAccess, Reason: err.Error()}
+	var failure *driveError
+	if errors.Is(err, errDriveInStandby) {
+		unread = internal.UnreadDrive{State: internal.DriveAsleep}
+	} else if errors.As(err, &failure) {
+		unread = internal.UnreadDrive{State: failure.state, Reason: failure.reason}
+	}
+	return internal.SMARTInfo{
+		Device:    device,
+		Serial:    kernelSerial(device),
+		ArraySlot: resolveArraySlot(device),
+		USB:       onUSB(device),
+		Unread:    &unread,
+	}
+}
+
+// sysBlock is where the kernel describes the drives it has. Tests point it
+// elsewhere.
+var sysBlock = "/sys/block"
+
+func inKernel(device string) bool {
+	_, err := os.Lstat(filepath.Join(sysBlock, filepath.Base(device)))
+	return err == nil
+}
+
+// onUSB reports whether a drive is connected over USB. Those come and go.
+func onUSB(device string) bool {
+	path, err := os.Readlink(filepath.Join(sysBlock, filepath.Base(device)))
+	return err == nil && strings.Contains(path, "/usb")
+}
+
+// kernelSerial returns the serial number the kernel noted when the drive was
+// attached.
+func kernelSerial(device string) string {
+	dir := filepath.Join(sysBlock, filepath.Base(device), "device")
+	serial, err := os.ReadFile(filepath.Join(dir, "serial")) // NVMe
+	if err != nil {
+		serial, err = os.ReadFile(filepath.Join(dir, "vpd_pg80")) // SATA and SAS
+		if err != nil || len(serial) < 4 {
+			return ""
+		}
+		serial = serial[4:] // after the header
+	}
+	return strings.Trim(string(serial), " \x00\n")
 }
 
 // CollectSMARTForced reads SMART for exactly the supplied devices,
@@ -164,9 +242,10 @@ func collectSMART(cfg SMARTConfig, logger *slog.Logger) ([]internal.SMARTInfo, [
 // reads and from standby skips.
 //
 // Errors from individual devices are logged at WARN and collected into
-// the returned error chain via errors.Join. Successful devices are
-// always returned in the results slice regardless of peer failures —
-// this is the "one-drive failure doesn't block others" requirement.
+// the returned error chain via errors.Join. Every device is returned in
+// the results slice regardless of peer failures — this is the "one-drive
+// failure doesn't block others" requirement. The ones that could not be
+// read have Unread set.
 func CollectSMARTForced(devices []string, logger *slog.Logger) ([]internal.SMARTInfo, error) {
 	if len(devices) == 0 {
 		return nil, nil
@@ -183,18 +262,15 @@ func CollectSMARTForced(devices []string, logger *slog.Logger) ([]internal.SMART
 				logger.Warn("force-read SMART failed", "device", dev, "error", err)
 			}
 			errs = append(errs, fmt.Errorf("%s: %w", dev, err))
-			continue
-		}
-		// Guard against empty reads the same way collectSMART does.
-		if info.Model == "" && info.Serial == "" {
-			continue
+			info = unreadDrive(dev, err)
 		}
 		results = append(results, info)
 	}
 	return results, errors.Join(errs...)
 }
 
-func discoverDrives() []string {
+// discoverDrives lists the drives in /dev. Tests put simulated drives here.
+var discoverDrives = func() []string {
 	var drives []string
 
 	// Discover /dev/sd* drives (Linux SCSI/SATA)
@@ -240,27 +316,49 @@ func discoverDrives() []string {
 // scan cycle. If smartctl reports the drive is in standby, this function
 // returns errDriveInStandby, which the caller (collectSMART) treats as a
 // silent skip rather than a collection failure.
+//
+// The info it returns without an error always has a model or a serial number.
 func readSMARTDevice(device string, wakeDrives bool) (internal.SMARTInfo, error) {
 	info := internal.SMARTInfo{Device: device}
+	identified := func(d internal.SMARTInfo) bool { return d.Model != "" || d.Serial != "" }
 
-	// smartctlArgs builds the argument slice for a smartctl call,
-	// prefixing `-n standby` when the user has not opted into waking
-	// spun-down drives.
-	smartctlArgs := func(extra ...string) []string {
+	// run calls smartctl, prefixing `-n standby` when the user has not
+	// opted into waking spun-down drives. An error means that there is no
+	// point in trying this drive another way.
+	run := func(args ...string) (string, error) {
 		if wakeDrives {
-			return extra
+			return runSmartctl(args...)
 		}
-		// Prepend -n standby. Order matters less than presence, but we
-		// keep it at the front so it's visible to anyone grepping the
-		// argv of a running smartctl.
-		return append([]string{"-n", "standby"}, extra...)
+		// Order matters less than presence, but we keep -n standby at the
+		// front so it's visible to anyone grepping the argv of a running
+		// smartctl.
+		out, err := runSmartctl(append([]string{"-n", "standby"}, args...)...)
+		if err == nil && looksLikeStandbyOutput(out) {
+			return out, errDriveInStandby
+		}
+		if err != nil || !strings.Contains(out, "Device is in SLEEP mode") {
+			return out, err
+		}
+		// smartctl also says SLEEP when the drive did not say how awake it
+		// is. Some USB adapters do that whenever their drive sleeps.
+		if onUSB(device) {
+			return out, errDriveInStandby
+		}
+		// Other drives always say so, unless they are dead or NAS Doctor
+		// lacks a permission. Asking without the check tells these apart
+		// and wakes no one. Adding "o" to the JSON includes the plain
+		// output, which has the reason.
+		again := slices.Clone(args)
+		if i := slices.Index(again, "--json=c"); i >= 0 {
+			again[i] = "--json=co"
+		}
+		return runSmartctl(again...)
 	}
 
 	// Try JSON output first (smartctl 7.0+)
-	// Ignore exit code — smartctl uses bitmask exit codes even for successful reads
-	out, _ := execCmd("smartctl", smartctlArgs("--json=c", "-a", device)...)
-	if !wakeDrives && looksLikeStandbyOutput(out) {
-		return info, errDriveInStandby
+	out, err := run("--json=c", "-a", device)
+	if err != nil {
+		return info, err
 	}
 	// Only short-circuit into parseSMARTJSON when the initial probe
 	// actually got SMART data. needsSATFallback catches both the
@@ -272,34 +370,49 @@ func readSMARTDevice(device string, wakeDrives bool) (internal.SMARTInfo, error)
 	// check the parse succeeds but yields an empty SMARTInfo, which
 	// collectSMART then mis-categorises as `failed`.
 	if strings.Contains(out, "json_format_version") && !needsSATFallback(out) {
-		return parseSMARTJSON(device, out)
+		parsed, err := parseSMARTJSON(device, out)
+		if err != nil || identified(parsed) {
+			return parsed, err
+		}
+		if reason := failureReason(out); reason != "" {
+			return info, unreadable(device, reason)
+		}
+		// The plain output below says more.
 	}
 
 	// Fallback: try with SCSI-to-ATA translation (needed for some Synology/QNAP bays)
+	unknownBridge := strings.Contains(out, "Unknown USB bridge") || strings.Contains(out, "Please specify device type")
 	if needsSATFallback(out) {
 		for _, devType := range []string{"sat", "auto", "scsi"} {
-			out2, _ := execCmd("smartctl", smartctlArgs("--json=c", "-a", "-d", devType, device)...)
-			if !wakeDrives && looksLikeStandbyOutput(out2) {
-				return info, errDriveInStandby
+			out2, err := run("--json=c", "-a", "-d", devType, device)
+			if err != nil {
+				return info, err
 			}
-			if strings.Contains(out2, "json_format_version") && !needsSATFallback(out2) {
-				return parseSMARTJSON(device, out2)
+			if !strings.Contains(out2, "json_format_version") || needsSATFallback(out2) {
+				continue
+			}
+			parsed, err := parseSMARTJSON(device, out2)
+			if err != nil || identified(parsed) {
+				return parsed, err
+			}
+			if reason := failureReason(out2); reason != "" && !unknownBridge {
+				return info, unreadable(device, reason)
 			}
 		}
 	}
 
 	// Check for USB bridge / unsupported device
-	if strings.Contains(out, "Unknown USB bridge") || strings.Contains(out, "Please specify device type") {
+	if unknownBridge {
 		return info, fmt.Errorf("%w: %s (USB bridge / requires -d option)", errDriveUnsupported, device)
 	}
 
-	// Fallback to text parsing (also ignore exit code)
-	out, _ = execCmd("smartctl", smartctlArgs("-a", device)...)
-	if !wakeDrives && looksLikeStandbyOutput(out) {
-		return info, errDriveInStandby
+	// Fallback to text parsing
+	out, err = run("-a", device)
+	if err != nil {
+		return info, err
 	}
 	if out == "" {
-		return info, fmt.Errorf("smartctl returned no output for %s", device)
+		return info, &driveError{internal.DriveNoAccess, "smartctl printed nothing"}
 	}
 
 	// Text-mode SAT retry. The JSON retry loop above always passes
@@ -319,15 +432,14 @@ func readSMARTDevice(device string, wakeDrives bool) (internal.SMARTInfo, error)
 	// smartctl 6.x systems (issue #298).
 	if needsSATFallback(out) {
 		for _, devType := range []string{"sat", "auto", "scsi"} {
-			out2, _ := execCmd("smartctl", smartctlArgs("-a", "-d", devType, device)...)
-			if !wakeDrives && looksLikeStandbyOutput(out2) {
-				return info, errDriveInStandby
+			out2, err := run("-a", "-d", devType, device)
+			if err != nil {
+				return info, err
 			}
 			if out2 == "" || needsSATFallback(out2) {
 				continue
 			}
-			parsed := parseSMARTText(device, out2)
-			if parsed.Model != "" || parsed.Serial != "" {
+			if parsed := parseSMARTText(device, out2); identified(parsed) {
 				return parsed, nil
 			}
 		}
@@ -336,7 +448,40 @@ func readSMARTDevice(device string, wakeDrives bool) (internal.SMARTInfo, error)
 	if strings.Contains(out, "Unknown USB bridge") || strings.Contains(out, "Please specify device type") {
 		return info, fmt.Errorf("%w: %s (USB bridge / requires -d option)", errDriveUnsupported, device)
 	}
-	return parseSMARTText(device, out), nil
+	if parsed := parseSMARTText(device, out); identified(parsed) {
+		return parsed, nil
+	}
+	return info, unreadable(device, failureReason(out))
+}
+
+// runSmartctl returns what smartctl printed. Its exit code is ignored because
+// it is a set of flags that is often non-zero after a successful read.
+func runSmartctl(args ...string) (string, error) {
+	out, err := execCmd("smartctl", args...)
+	switch {
+	case errors.Is(err, errTimedOut):
+		return out, &driveError{internal.DriveNoAnswer, fmt.Sprintf("no answer within %.0f seconds", defaultExecTimeout.Seconds())}
+	case errors.Is(err, exec.ErrNotFound):
+		return out, &driveError{internal.DriveNoAccess, "smartctl is not installed"}
+	}
+	return out, nil
+}
+
+// failureLine matches the lines in which smartctl gives up on a drive:
+//
+//	Smartctl open device: /dev/sdc [SAT] failed: No such device
+//	Read Device Identity failed: Input/output error
+//	Standard Inquiry (36 bytes) failed [Input/output error]
+//	Read NVMe Identify Controller failed: NVME_IOCTL_ADMIN_CMD: Permission denied
+var failureLine = regexp.MustCompile(` failed(?:: | \[)(?:[A-Z_]+: )?([^"\]\\\n]+)`)
+
+// failureReason returns smartctl's reason for not reading a drive, like
+// "Input/output error", or "" when the output has none.
+func failureReason(out string) string {
+	if m := failureLine.FindStringSubmatch(out); m != nil {
+		return strings.TrimSpace(m[1])
+	}
+	return ""
 }
 
 // needsSATFallback returns true when smartctl's output indicates the
@@ -386,17 +531,22 @@ func needsSATFallback(out string) bool {
 		strings.Contains(out, `"smart_support":{"available":false}`)
 }
 
+// standbyLine matches every way smartctl says that it skipped a spun-down
+// drive: "STANDBY", "STANDBY_Y" and "STANDBY (OS)" for SATA, "STANDBY BY
+// TIMER", "STANDBY_Y BY COMMAND" and "LOW POWER" for SAS.
+var standbyLine = regexp.MustCompile(`STANDBY[A-Z_ ()]* mode|Device is in LOW POWER mode`)
+
 // looksLikeStandbyOutput returns true when smartctl's output indicates the
 // target drive is spun down and was therefore skipped under `-n standby`.
-// Covers both the text-mode banner ("Device is in STANDBY mode, exit(2)")
-// and the --json=c response where power_mode carries STANDBY without the
-// json_format_version header that accompanies a full SMART read.
+// Covers both the banner ("Device is in STANDBY mode, exit(2)"), which the
+// JSON output has among its messages, and a response where power_mode carries
+// STANDBY without the json_format_version header that accompanies a full SMART
+// read.
 func looksLikeStandbyOutput(out string) bool {
 	if out == "" {
 		return false
 	}
-	// Text-mode marker — most common on Unraid / typical Linux installs.
-	if strings.Contains(out, "STANDBY mode") || strings.Contains(out, "in standby mode") {
+	if standbyLine.MatchString(out) || strings.Contains(out, "in standby mode") {
 		return true
 	}
 	// JSON-mode marker: smartctl emits a small envelope with power_mode
@@ -595,6 +745,7 @@ func parseSMARTJSON(device, out string) (internal.SMARTInfo, error) {
 	// ATA port mapping
 	info.ATAPort = resolveATAPort(device)
 	info.ArraySlot = resolveArraySlot(device)
+	info.USB = onUSB(device)
 
 	return info, nil
 }
@@ -668,6 +819,7 @@ func parseSMARTText(device, out string) internal.SMARTInfo {
 
 	info.ATAPort = resolveATAPort(device)
 	info.ArraySlot = resolveArraySlot(device)
+	info.USB = onUSB(device)
 
 	return info
 }
