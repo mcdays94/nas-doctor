@@ -1110,10 +1110,10 @@ func writeSMART(b *strings.Builder, snap *internal.Snapshot, sparks ReportSparkl
 	b.WriteString("<th>Dev</th>")
 	b.WriteString("<th>Disk</th>")
 	b.WriteString("<th>Model</th>")
-	b.WriteString("<th>Size</th>")
+	b.WriteString("<th style=\"width: 9%\">Size</th>")
 	b.WriteString("<th>Hours</th>")
 	b.WriteString("<th>Age</th>")
-	b.WriteString("<th>Health</th>")
+	b.WriteString("<th style=\"width: 13.2%\">Health</th>") // fits "NO ANSWER" on paper
 	b.WriteString("<th>Concerns</th>")
 	b.WriteString("<th>Temp History</th>")
 	b.WriteString("</tr></thead>\n")
@@ -1153,6 +1153,13 @@ func writeSMART(b *strings.Builder, snap *internal.Snapshot, sparks ReportSparkl
 			slot = "\u2014"
 		}
 
+		readNote := ""
+		if s.Unread != nil {
+			readNote = "<br><span style=\"font-size: 7pt; font-weight: 400; color: var(--cf-text-muted);\">last read " +
+				escHTML(s.ReadAt.Local().Format("2 Jan 15:04")) + "</span>"
+			s.Temperature = 0 // how warm it is now is not known
+		}
+
 		// Build concerns string
 		var concerns []string
 		if s.UDMACRC > 0 {
@@ -1190,6 +1197,9 @@ func writeSMART(b *strings.Builder, snap *internal.Snapshot, sparks ReportSparkl
 		if s.HealthPassed && len(concerns) > 0 {
 			healthStr = "PASSED*"
 		}
+		if s.Silent() {
+			healthStr, hClass = "NO ANSWER", "val-bad"
+		}
 
 		b.WriteString("      <tr>")
 		b.WriteString(fmt.Sprintf("<td>%s</td>", escHTML(dev)))
@@ -1198,7 +1208,7 @@ func writeSMART(b *strings.Builder, snap *internal.Snapshot, sparks ReportSparkl
 		b.WriteString(fmt.Sprintf("<td>%s</td>", escHTML(sizeStr)))
 		b.WriteString(fmt.Sprintf("<td>%s</td>", fmtHours(s.PowerOnHours)))
 		b.WriteString(fmt.Sprintf("<td>%s</td>", escHTML(formatAge(s.PowerOnHours))))
-		b.WriteString(fmt.Sprintf("<td class=\"%s\"><strong>%s</strong></td>", hClass, escHTML(healthStr)))
+		b.WriteString(fmt.Sprintf("<td class=\"%s\"><strong>%s</strong>%s</td>", hClass, escHTML(healthStr), readNote))
 		b.WriteString(fmt.Sprintf("<td class=\"%s\">%s</td>", concernClass, escHTML(concernStr)))
 		// Temp sparkline
 		if temps, ok := serialTemps[s.Serial]; ok {

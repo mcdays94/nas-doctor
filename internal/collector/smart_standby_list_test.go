@@ -5,6 +5,8 @@ import (
 	"log/slog"
 	"strings"
 	"testing"
+
+	"github.com/mcdays94/nas-doctor/internal"
 )
 
 // TestCollectSMART_ReturnsStandbyDeviceList pins the signal that the
@@ -14,8 +16,9 @@ import (
 //
 // Prior to issue #238 the collector silently dropped standby drives
 // and the caller had no way to learn of them. The new contract is
-// that collectSMART's third return value is the list of device paths
-// that were skipped for standby this cycle.
+// that collectSMART's second return value is the list of device paths
+// that were skipped for standby this cycle. They are also among the
+// drives, marked as asleep.
 func TestCollectSMART_ReturnsStandbyDeviceList(t *testing.T) {
 	if len(discoverDrives()) > 0 {
 		t.Skip("host has real drives discoverable via /dev/sd*")
@@ -43,8 +46,11 @@ func TestCollectSMART_ReturnsStandbyDeviceList(t *testing.T) {
 	if err != nil {
 		t.Fatalf("collectSMART: %v", err)
 	}
-	if len(results) != 2 {
-		t.Errorf("expected 2 active results, got %d", len(results))
+	if len(results) != 3 || results[0].Unread != nil || results[2].Unread != nil {
+		t.Fatalf("expected 3 drives of which the first and last were read, got %+v", results)
+	}
+	if u := results[1].Unread; results[1].Device != "/dev/fakeStandby" || u == nil || u.State != internal.DriveAsleep {
+		t.Errorf("expected /dev/fakeStandby to be listed as asleep, got %+v", results[1])
 	}
 	if len(standby) != 1 || standby[0] != "/dev/fakeStandby" {
 		t.Errorf("expected standby=[/dev/fakeStandby], got %v", standby)

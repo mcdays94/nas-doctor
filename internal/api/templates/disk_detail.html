@@ -353,9 +353,20 @@ fetch("/api/v1/status").then(function(r){return r.json()}).then(function(d){if(d
     return arr;
   }
 
-  /* ── A drive that was not in the last scan ────────────────────────
-     Asleep, unplugged or not answering. Its last reading is all there is
-     to show, and only what the history keeps of it. */
+  /* ── A drive that the last scan did not read ───────────────────────
+     Its last reading is all there is to show. This says why. */
+  function whyUnread(unread) {
+    var since = new Date(unread.since).toLocaleString();
+    switch (unread.state) {
+      case "asleep":    return "This drive is asleep, so the last scan left it alone.";
+      case "no_answer": return "This drive has not answered since " + since + ". Reason: " + unread.reason + ".";
+      case "missing":   return "This drive has been gone since " + since + ". Reason: " + unread.reason + ".";
+      default:          return "NAS Doctor has no access to this drive. Reason: " + unread.reason + ".";
+    }
+  }
+
+  /* A drive that is not in the list any more. The history keeps less of a
+     reading. */
   function lastReading(point) {
     return {
       temperature_c: point.temperature,
@@ -373,8 +384,11 @@ fetch("/api/v1/status").then(function(r){return r.json()}).then(function(d){if(d
     var history = data.history || [];
     var findings = data.findings || [];
     var disk = data.current;
-    var readAt = "";
-    if (!disk) {
+    var readAt = "", why = "";
+    if (disk && disk.unread) {
+      readAt = new Date(disk.read_at).toLocaleString();
+      why = whyUnread(disk.unread);
+    } else if (!disk) {
       if (!history.length) {
         showError("No readings of drive " + serial + " so far.");
         return;
@@ -382,6 +396,7 @@ fetch("/api/v1/status").then(function(r){return r.json()}).then(function(d){if(d
       var last = history[history.length - 1];
       disk = lastReading(last);
       readAt = new Date(last.timestamp).toLocaleString();
+      why = "This drive was not in the last scan. It may be asleep, unplugged or not answering.";
     }
 
     var html = "";
@@ -408,10 +423,12 @@ fetch("/api/v1/status").then(function(r){return r.json()}).then(function(d){if(d
     /* ── Health Score Card ─────────────────────────────────────── */
     html += "<div class=\"health-score-card\">";
     var passed = disk.health_passed !== false;
-    if (readAt && passed) {
+    if (NasDrive.silent(disk)) {
+      html += "<div class=\"health-status failed\">" + NasDrive.state(disk).word + "</div>";
+    } else if (!data.current && passed) {
       html += "<div class=\"health-status\">Not in the last scan</div>";
     } else {
-      if (!readAt) html += "<div class=\"health-gauge-wrap\"><canvas id=\"healthGauge\" width=\"160\" height=\"100\"></canvas></div>";
+      if (data.current) html += "<div class=\"health-gauge-wrap\"><canvas id=\"healthGauge\" width=\"160\" height=\"100\"></canvas></div>";
       html += "<div class=\"health-status " + (passed ? "passed" : "failed") + "\">" + (passed ? "PASSED" : "FAILED") + "</div>";
     }
     html += "<div class=\"health-meta\">";
@@ -421,13 +438,12 @@ fetch("/api/v1/status").then(function(r){return r.json()}).then(function(d){if(d
       html += "Age: " + ageYears + " years<br>";
     }
     html += "</div>";
-    if (!readAt) html += "<div class=\"drive-type-badge\">" + driveTypeLabel(disk.disk_type) + "</div>";
+    if (data.current) html += "<div class=\"drive-type-badge\">" + driveTypeLabel(disk.disk_type) + "</div>";
     html += "</div>";
     html += "</div>"; /* end page-header */
 
     if (readAt) {
-      html += "<div class=\"not-scanned\">This drive was not in the last scan. It may be asleep, unplugged or not answering. " +
-        "Everything below is from its last reading, " + escHtml(readAt) + ".</div>";
+      html += "<div class=\"not-scanned\">" + escHtml(why + " Everything below is from its last reading, " + readAt + ".") + "</div>";
     }
 
     /* ── SMART Attributes Table ────────────────────────────────── */
@@ -484,7 +500,7 @@ fetch("/api/v1/status").then(function(r){return r.json()}).then(function(d){if(d
     html += "<td class=\"sparkline-cell\"><canvas id=\"sparkCt\"></canvas></td>";
     html += "</tr>";
 
-    if (!readAt) {
+    if (data.current) {
       var offlineVal = disk.offline_uncorrectable || 0;
       var offlineSt = offlineVal === 0 ? { cls: "status-good", label: "OK" } : { cls: "status-bad", label: "Bad" };
       html += "<tr>";
@@ -604,7 +620,7 @@ fetch("/api/v1/status").then(function(r){return r.json()}).then(function(d){if(d
       ["Serial Number", disk.serial || serial],
       ["Firmware", disk.firmware || "—"],
       ["Size", formatSize(disk.size_gb)],
-      ["Type", readAt ? "—" : driveTypeLabel(disk.disk_type)],
+      ["Type", data.current ? driveTypeLabel(disk.disk_type) : "—"],
       ["ATA Port", disk.ata_port || "—"],
       ["Array Slot", disk.array_slot || "—"],
       ["Power On Hours", pohVal.toLocaleString()],

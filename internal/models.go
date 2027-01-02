@@ -72,6 +72,11 @@ type Snapshot struct {
 	// accurate "which drives were asleep at this point" audit trail.
 	SMARTStandbyDevices []string `json:"smart_standby_devices,omitempty"`
 
+	// SMARTNoAccess lists the drives that NAS Doctor itself was unable to
+	// read, for example because the container lacks a permission. That says
+	// nothing about the drives.
+	SMARTNoAccess []UnreadDevice `json:"smart_no_access,omitempty"`
+
 	// SubsystemLastRan maps each configurable subsystem name (smart,
 	// docker, proxmox, kubernetes, zfs, gpu) to the RFC3339 timestamp
 	// of its most recent successful collection. Introduced by issue
@@ -395,6 +400,8 @@ type UnreadMount struct {
 
 // ---------- SMART ----------
 
+// SMARTInfo is what a drive said when it was last read. Usually that was in
+// this scan. When Unread is set it was earlier, at ReadAt.
 type SMARTInfo struct {
 	Device         string  `json:"device"`
 	Model          string  `json:"model"`
@@ -417,6 +424,39 @@ type SMARTInfo struct {
 	DiskType       string  `json:"disk_type"`  // hdd, ssd, nvme
 	ATAPort        string  `json:"ata_port"`   // ata1, ata2, etc.
 	ArraySlot      string  `json:"array_slot"` // disk1, parity, cache, etc.
+	USB            bool    `json:"usb,omitempty"`
+
+	// ReadAt is zero in snapshots from v0.11.1 and earlier, which only held
+	// drives read in that scan.
+	ReadAt time.Time    `json:"read_at,omitzero"`
+	Unread *UnreadDrive `json:"unread,omitempty"`
+}
+
+// Why a drive could not be read.
+const (
+	DriveAsleep   = "asleep"    // spun down, and left that way
+	DriveNoAnswer = "no_answer" // there, but it does not answer
+	DriveMissing  = "missing"   // the server no longer lists it
+	DriveNoAccess = "no_access" // NAS Doctor was unable to ask it
+)
+
+// UnreadDrive says why the last SMART pass could not read a drive.
+type UnreadDrive struct {
+	State  string    `json:"state"`
+	Reason string    `json:"reason,omitempty"` // in smartctl's words, like "Input/output error"
+	Since  time.Time `json:"since,omitzero"`   // first scan without an answer; not set for a sleeping drive
+}
+
+// UnreadDevice is a drive that NAS Doctor was unable to ask anything.
+type UnreadDevice struct {
+	Device string `json:"device"`
+	Reason string `json:"reason"`
+}
+
+// Silent reports whether a drive that used to answer no longer does. A
+// sleeping drive is not silent.
+func (d SMARTInfo) Silent() bool {
+	return d.Unread != nil && (d.Unread.State == DriveNoAnswer || d.Unread.State == DriveMissing)
 }
 
 // ---------- Docker ----------

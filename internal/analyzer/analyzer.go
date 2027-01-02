@@ -16,6 +16,7 @@ import (
 func Analyze(snap *internal.Snapshot) []internal.Finding {
 	var findings []internal.Finding
 
+	findings = append(findings, analyzeUnreadDrives(snap)...)
 	findings = append(findings, analyzeSMART(snap.SMART)...)
 	findings = append(findings, analyzeThermal(snap.SMART)...)
 	findings = append(findings, analyzeMemory(snap.System)...)
@@ -68,6 +69,84 @@ func Analyze(snap *internal.Snapshot) []internal.Finding {
 		findings[i].ID = fmt.Sprintf("F%03d", i+1)
 	}
 
+	return findings
+}
+
+// ---------- Drives that could not be read ----------
+
+// SilentDriveTitle is the title of the finding about a drive that no longer
+// answers. It has the date, so that dismissing it does not hide the next time.
+// The scheduler compares it with the dismissed findings.
+func SilentDriveTitle(d internal.SMARTInfo) string {
+	return fmt.Sprintf("Drive Stopped Answering on %s: %s (%s)", d.Unread.Since.Local().Format("2 Jan 2006"), d.Device, d.Model)
+}
+
+// SilentDriveSeverity is critical, except for a USB drive outside the array.
+// Those lose their connection more easily.
+func SilentDriveSeverity(d internal.SMARTInfo) internal.Severity {
+	if d.USB && d.ArraySlot == "" {
+		return internal.SeverityWarning
+	}
+	return internal.SeverityCritical
+}
+
+func analyzeUnreadDrives(snap *internal.Snapshot) []internal.Finding {
+	const date = "2 Jan 2006, 15:04"
+	var findings []internal.Finding
+	for _, d := range snap.SMART {
+		if !d.Silent() {
+			continue
+		}
+		sev := SilentDriveSeverity(d)
+		action := "Make sure your backups are up to date. Then shut the server down, check the drive's data and power cables, and start it again. If the drive still does not answer, replace it."
+		if d.USB {
+			action = "Check its cable, or unplug the drive and plug it in again."
+		}
+		if d.Unread.State == internal.DriveMissing {
+			action += " If you took it out, dismiss this finding and NAS Doctor will forget the drive."
+		}
+		findings = append(findings, internal.Finding{
+			Severity: sev,
+			Category: internal.CategorySMART,
+			Title:    SilentDriveTitle(d),
+			Description: fmt.Sprintf(
+				"Drive %s (S/N: %s) used to report its health and no longer does. All that NAS Doctor still shows about it is from its last reading, on %s.",
+				d.Device, d.Serial, d.ReadAt.Local().Format(date),
+			),
+			Evidence: []string{
+				"Reason: " + d.Unread.Reason,
+				"Last reading: " + d.ReadAt.Local().Format(date),
+				"First missed: " + d.Unread.Since.Local().Format(date),
+			},
+			Impact:      "The drive may have failed, or lost its connection",
+			Action:      action,
+			Priority:    priorityFromSeverity(sev),
+			Cost:        "Free (cable check) or " + estimateDriveCost(d) + " (replacement)",
+			RelatedDisk: d.ArraySlot,
+		})
+	}
+
+	if blocked := snap.SMARTNoAccess; len(blocked) > 0 {
+		name := blocked[0].Device
+		if len(blocked) > 1 {
+			name = fmt.Sprintf("%d Drives", len(blocked))
+		}
+		var evidence []string
+		for _, b := range blocked {
+			evidence = append(evidence, b.Device+": "+b.Reason)
+		}
+		findings = append(findings, internal.Finding{
+			Severity:    internal.SeverityWarning,
+			Category:    internal.CategorySMART,
+			Title:       "No Access to " + name,
+			Description: "NAS Doctor was not able to ask for the health of these drives. That has to do with how its container is set up. It says nothing about the drives.",
+			Evidence:    evidence,
+			Impact:      "If one of these drives starts to fail, NAS Doctor will not notice",
+			Action:      "Run the container in privileged mode. In the TrueNAS app, turn on \"Mount /dev\" and, for NVMe drives, \"Enable NVMe SMART\".",
+			Priority:    "short-term",
+			Cost:        "Free",
+		})
+	}
 	return findings
 }
 
@@ -266,6 +345,9 @@ func analyzeThermal(drives []internal.SMARTInfo) []internal.Finding {
 	var hotDrives []string
 
 	for _, d := range drives {
+		if d.Unread != nil {
+			continue // nobody knows how warm it is now
+		}
 		tier := GetTempTier(d.Temperature)
 		if tier == nil || tier.Severity == "ok" {
 			continue

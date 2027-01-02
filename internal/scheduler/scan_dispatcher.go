@@ -67,6 +67,11 @@ type DispatcherIntervalsConfig struct {
 	GPUSec        int
 }
 
+// tickSlack is how much sooner than its interval a subsystem may run. Ticks are
+// never exactly one interval apart, and one that comes a millisecond early must
+// not leave everything for the next one.
+const tickSlack = 2 * time.Second
+
 // ScanDispatcher owns per-subsystem scheduling decisions. It is safe
 // for concurrent use — all state is guarded by a single mutex, and
 // methods are short enough that contention is not a concern.
@@ -182,7 +187,7 @@ func (d *ScanDispatcher) Tick(now time.Time) []string {
 			interval = d.global
 		}
 		lr := d.lastRun[name]
-		if lr.IsZero() || now.Sub(lr) >= interval {
+		if lr.IsZero() || now.Sub(lr) >= interval-tickSlack {
 			due = append(due, name)
 		}
 	}
@@ -200,6 +205,13 @@ func (d *ScanDispatcher) MarkRan(subsystem string, when time.Time) {
 	d.mu.Lock()
 	d.lastRun[subsystem] = when
 	d.mu.Unlock()
+}
+
+// Reset makes every subsystem due on the next Tick.
+func (d *ScanDispatcher) Reset() {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	clear(d.lastRun)
 }
 
 // LastRunMap returns a copy of the per-subsystem lastRun timestamps.

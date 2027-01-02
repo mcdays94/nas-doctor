@@ -461,18 +461,21 @@ sections.drives = function(sn, st) {
   var smart = sn ? (sn.smart || []) : [];
   var disks = sn ? (sn.disks || []) : [];
   /* Issue #324: drives that were in standby during the most recent SMART
-     scan are reported in snap.smart_standby_devices but NOT included in
-     snap.smart (since we have no SMART data for them). Render them as
-     placeholder rows below the active drives so the user sees the full
+     scan are reported in snap.smart_standby_devices. Those that were read
+     before are in snap.smart too, with their last reading. Render the rest
+     as placeholder rows below the active drives so the user sees the full
      drive count and an explanation of why no SMART data is shown. */
-  var standbyDevices = sn ? (sn.smart_standby_devices || []) : [];
+  var standbyDevices = sn ? (sn.smart_standby_devices || []).filter(function(dev) {
+    return !smart.some(function(d) { return d.device === dev; });
+  }) : [];
   if (smart.length > 0 || disks.length > 0 || standbyDevices.length > 0) {
     h += '<div>';
     var healthOk = 0, healthWarn = 0, healthCrit = 0;
     for (var hc = 0; hc < smart.length; hc++) {
-      if (!smart[hc].health_passed) healthCrit++;
-      else if (smart[hc].data_available === false) healthWarn++;
-      else if ((smart[hc].temperature_c || 0) >= 50 || smart[hc].reallocated_sectors > 0 || smart[hc].pending_sectors > 0) healthWarn++;
+      var hd = smart[hc];
+      if (!hd.health_passed || NasDrive.silent(hd)) healthCrit++;
+      else if (hd.data_available === false || (hd.unread && hd.unread.state === "no_access")) healthWarn++;
+      else if ((!hd.unread && (hd.temperature_c || 0) >= 50) || hd.reallocated_sectors > 0 || hd.pending_sectors > 0) healthWarn++;
       else healthOk++;
     }
     h += '<div class="section-title" style="display:flex;align-items:center;gap:12px">Drives (' + ((smart.length + standbyDevices.length) || disks.length) + ')';
@@ -518,8 +521,11 @@ sections.drives = function(sn, st) {
       for (var si = 0; si < smart.length; si++) {
         var s = smart[si];
         var noData = s.data_available === false;
+        var unread = NasDrive.state(s); /* its numbers are from its last reading */
         var healthDot = noData ? "unknown" : (s.health_passed ? "running" : "exited");
-        var tempClass = noData ? "td-unknown" : ((s.temperature_c || 0) >= 55 ? "td-crit" : (s.temperature_c || 0) >= 45 ? "td-warn" : "td-healthy");
+        if (unread) healthDot = unread.tone === "crit" || !s.health_passed ? "exited" : "unknown";
+        var noTemp = noData || unread;
+        var tempClass = noTemp ? "td-unknown" : ((s.temperature_c || 0) >= 55 ? "td-crit" : (s.temperature_c || 0) >= 45 ? "td-warn" : "td-healthy");
         var sizeStr = s.size_gb >= 1000 ? (s.size_gb / 1000).toFixed(1) + ' TB' : (s.size_gb || 0).toFixed(0) + ' GB';
         var ageStr = noData ? '\u2014' : (s.power_on_hours > 8766 ? (s.power_on_hours / 8766).toFixed(1) + 'y' : (s.power_on_hours || 0).toLocaleString() + 'h');
         var slotLabel = s.array_slot || '';
@@ -529,11 +535,17 @@ sections.drives = function(sn, st) {
         h += '<span class="status-dot ' + healthDot + '"></span>';
         h += '<span style="font-weight:600;font-size:13px;min-width:55px">' + esc(s.device) + '</span>';
         if (slotLabel) h += '<span style="font-size:11px;color:var(--text-quaternary);background:var(--bg-elevated);padding:1px 6px;border-radius:4px">' + esc(slotLabel) + '</span>';
-        h += '<span style="font-size:12px;color:var(--text-tertiary);flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + esc(s.model) + '</span>';
+        h += '<span style="font-size:12px;color:var(--text-tertiary);flex:1;min-width:48px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + esc(s.model) + '</span>';
         h += '<span style="font-size:12px;color:var(--text-tertiary)">' + sizeStr + '</span>';
-        h += '<span class="' + tempClass + '" style="font-size:12px;font-weight:600">' + (noData ? '\u2014' : ((s.temperature_c || 0) + '&deg;C')) + '</span>';
+        h += '<span class="' + tempClass + '" style="font-size:12px;font-weight:600">' + (noTemp ? '\u2014' : ((s.temperature_c || 0) + '&deg;C')) + '</span>';
         h += '<span style="font-size:11px;color:var(--text-quaternary)">' + ageStr + '</span>';
         h += '<canvas id="spark-temp-' + si + '" width="60" height="20" style="flex-shrink:0"></canvas>';
+        if (unread) {
+          var unreadColor = unread.tone === "crit" ? 'color:var(--red);background:rgba(220,38,38,0.1)' :
+            unread.tone === "warn" ? 'color:var(--amber);background:rgba(217,119,6,0.1)' :
+            'color:var(--text-tertiary);background:var(--bg-elevated)';
+          h += '<span style="font-size:10px;font-weight:600;' + unreadColor + ';padding:1px 6px;border-radius:9999px">' + unread.tag + '</span>';
+        }
         if (noData) h += '<span style="font-size:10px;font-weight:600;color:var(--amber);background:rgba(217,119,6,0.1);padding:1px 6px;border-radius:9999px">NO DATA</span>';
         else if (!s.health_passed) h += '<span style="font-size:10px;font-weight:600;color:var(--red);background:rgba(220,38,38,0.1);padding:1px 6px;border-radius:9999px">FAILED</span>';
         if (s.reallocated_sectors > 0) h += '<span style="font-size:10px;color:var(--amber);background:rgba(217,119,6,0.1);padding:1px 6px;border-radius:9999px">' + s.reallocated_sectors + ' realloc</span>';

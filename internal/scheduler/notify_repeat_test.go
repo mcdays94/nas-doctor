@@ -166,17 +166,18 @@ func TestAlerts_ClearedAndBackDuringQuietHours(t *testing.T) {
 	lab.want(lab.scan(badDrive), badDrive.Title) // 10:00
 }
 
-// A sleeping drive is missing from the scan. Its problem is not solved, so it
-// is not news when the drive wakes up.
-func TestAlerts_SleepingDriveIsNotSolved(t *testing.T) {
+// Nobody knows how warm a sleeping drive is, so its heat is missing from the
+// scan. That does not make it news when the drive wakes up as warm as before.
+func TestAlerts_SleepingDriveIsNotCool(t *testing.T) {
 	lab := newAlertLab(t, AlertingConfig{})
-	rootCause := internal.Finding{Severity: internal.SeverityCritical, Category: internal.CategorySystem, Title: "Root Cause: SATA Cable"}
-	lab.scan(badDrive, rootCause, fullDisk)
-	asleep := &internal.Snapshot{SMARTStandbyDevices: []string{"/dev/sdc"}}
+	slowParity := internal.Finding{Severity: internal.SeverityWarning, Category: internal.CategorySystem,
+		Title: "Correlation: High Temperatures May Be Affecting Parity Speed"}
+	lab.scan(hotDrive(51), slowParity, badDrive, fullDisk)
+	asleep := &internal.Snapshot{SMARTStandbyDevices: []string{"/dev/sdb"}}
 	lab.want(lab.scanSnapshot(asleep), "")
-	// Free space does not depend on the drive being awake, so that one did
-	// clear and is news again.
-	lab.want(lab.scan(badDrive, rootCause, fullDisk), fullDisk.Title)
+	// All else stays in the scan while drives sleep. These two did clear, so
+	// they are news again.
+	lab.want(lab.scan(hotDrive(52), slowParity, badDrive, fullDisk), badDrive.Title+", "+fullDisk.Title)
 }
 
 func TestAlerts_FailedMessageIsTriedAgain(t *testing.T) {

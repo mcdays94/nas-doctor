@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/mcdays94/nas-doctor/internal"
+	"github.com/mcdays94/nas-doctor/internal/analyzer"
 )
 
 // evaluateRule checks a single notification rule against the snapshot and
@@ -117,6 +118,9 @@ func evalDiskTemp(cond, target string, val int, smart []internal.SMARTInfo) []in
 	switch cond {
 	case "above", "single_above":
 		for _, s := range smart {
+			if s.Unread != nil { // its temperature is an old one
+				continue
+			}
 			if !matchTarget(target, s.Serial) && !matchTarget(target, s.Device) {
 				continue
 			}
@@ -126,14 +130,17 @@ func evalDiskTemp(cond, target string, val int, smart []internal.SMARTInfo) []in
 			}
 		}
 	case "avg_above":
-		if len(smart) == 0 {
+		sum, read := 0, 0
+		for _, s := range smart {
+			if s.Unread == nil {
+				sum += s.Temperature
+				read++
+			}
+		}
+		if read == 0 {
 			return nil
 		}
-		sum := 0
-		for _, s := range smart {
-			sum += s.Temperature
-		}
-		avg := sum / len(smart)
+		avg := sum / read
 		if avg > val {
 			out = append(out, synth("rule:avg-disk-temp", internal.SeverityWarning, internal.CategoryThermal,
 				"Average disk temperature high", fmt.Sprintf("Average %d°C exceeds threshold %d°C", avg, val)))
@@ -163,6 +170,10 @@ func evalSMART(cond, target string, val int64, smart []internal.SMARTInfo) []int
 			if !s.HealthPassed {
 				out = append(out, synth("rule:smart-fail:"+s.Serial, internal.SeverityCritical, internal.CategorySMART,
 					"SMART health failed: "+s.Device, s.Model+" (S/N: "+s.Serial+")"))
+			}
+			if s.Silent() {
+				out = append(out, synth("rule:smart-silent:"+s.Serial, analyzer.SilentDriveSeverity(s), internal.CategorySMART,
+					"Drive stopped answering: "+s.Device, fmt.Sprintf("%s (S/N: %s): %s", s.Model, s.Serial, s.Unread.Reason)))
 			}
 		case "reallocated_above":
 			if val >= 0 && s.Reallocated > val {

@@ -204,7 +204,8 @@ body.theme-clean .life-bar{background:rgba(0,0,0,0.06)}
       var pct=Math.min(d.life_used_pct,100);
       h+='<td><div class="life-bar"><div class="life-fill" style="width:'+pct.toFixed(0)+'%;background:'+barColor(d.life_used_pct)+'"></div></div><span style="font-size:11px;font-family:var(--font-mono)">'+d.life_used_pct.toFixed(0)+'%</span><br><span style="font-size:10px;color:var(--text3)">'+fmtHours(d.power_on_hours)+'</span></td>';
       // Remaining
-      h+='<td style="font-family:var(--font-mono);font-size:11px'+(d.remaining_years<1?';color:var(--red)':d.remaining_years<2?';color:var(--amber)':'')+'">'+fmtYears(d.remaining_years)+'<br><span style="font-size:10px;color:var(--text3)">'+d.failure_mult.toFixed(1)+'x risk</span></td>';
+      if(d.silent)h+='<td>\u2014</td>';
+      else h+='<td style="font-family:var(--font-mono);font-size:11px'+(d.remaining_years<1?';color:var(--red)':d.remaining_years<2?';color:var(--amber)':'')+'">'+fmtYears(d.remaining_years)+'<br><span style="font-size:10px;color:var(--text3)">'+d.failure_mult.toFixed(1)+'x risk</span></td>';
       // Risk factors
       h+='<td>';
       if(d.risk_factors&&d.risk_factors.length>0){

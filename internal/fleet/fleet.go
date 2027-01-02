@@ -222,10 +222,11 @@ func (m *Manager) fetchSummary(srv internal.RemoteServer) *internal.FleetServerS
 			IOWait     float64 `json:"io_wait_percent"`
 		} `json:"system"`
 		SMART []struct {
-			HealthPassed       bool    `json:"health_passed"`
-			SizeGB             float64 `json:"size_gb"`
-			ReallocatedSectors int64   `json:"reallocated_sectors"`
-			PendingSectors     int64   `json:"pending_sectors"`
+			HealthPassed       bool                  `json:"health_passed"`
+			SizeGB             float64               `json:"size_gb"`
+			ReallocatedSectors int64                 `json:"reallocated_sectors"`
+			PendingSectors     int64                 `json:"pending_sectors"`
+			Unread             *internal.UnreadDrive `json:"unread"`
 		} `json:"smart"`
 		Docker struct {
 			Available  bool `json:"available"`
@@ -263,7 +264,8 @@ func (m *Manager) fetchSummary(srv internal.RemoteServer) *internal.FleetServerS
 	var totalGB float64
 	for _, d := range snap.SMART {
 		totalGB += d.SizeGB
-		if !d.HealthPassed || d.PendingSectors > 4 || d.ReallocatedSectors > 19 {
+		silent := internal.SMARTInfo{Unread: d.Unread}.Silent()
+		if !d.HealthPassed || silent || d.PendingSectors > 4 || d.ReallocatedSectors > 19 {
 			s.DrivesCritical++
 		} else if d.ReallocatedSectors > 0 || d.PendingSectors > 0 {
 			s.DrivesWarning++

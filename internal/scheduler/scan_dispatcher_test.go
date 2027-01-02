@@ -432,3 +432,15 @@ func TestScanDispatcher_FastestInterval_NonPositiveGlobalClampsToDefault(t *test
 		t.Errorf("FastestInterval must be positive; got %v", got)
 	}
 }
+
+// A tick that came a few milliseconds early used to find nothing due, so that
+// about every third scheduled scan showed the readings of the one before.
+func TestScanDispatcher_Tick_ALittleEarly_Due(t *testing.T) {
+	start := time.Date(2026, 4, 24, 10, 0, 0, 0, time.UTC)
+	d := NewScanDispatcher(DispatcherIntervalsConfig{DockerSec: 300}, 30*time.Minute, nil)
+	for _, name := range ConfigurableSubsystems() {
+		d.MarkRan(name, start.Add(17*time.Millisecond)) // this tick was late
+	}
+	assertSameSet(t, d.Tick(start.Add(5*time.Minute)), []string{"docker"})
+	assertSameSet(t, d.Tick(start.Add(30*time.Minute)), ConfigurableSubsystems())
+}

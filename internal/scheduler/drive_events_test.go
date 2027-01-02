@@ -150,6 +150,28 @@ func TestDetectDriveReplacements_NoReplacementEventWhenSlotGoesEmpty(t *testing.
 	}
 }
 
+// A sleeping drive may be listed as the one that had its device name before.
+func TestDetectDriveReplacements_WaitsForAReading(t *testing.T) {
+	store := storage.NewFakeStore()
+	asleep := &internal.UnreadDrive{State: internal.DriveAsleep}
+	for i, scan := range []struct {
+		drive internal.SMARTInfo
+		want  int
+	}{
+		{internal.SMARTInfo{Serial: "S1", ArraySlot: "disk1"}, 0},
+		{internal.SMARTInfo{Serial: "S2", ArraySlot: "disk1", Unread: asleep}, 0},
+		{internal.SMARTInfo{Serial: "S1", ArraySlot: "disk1"}, 0},
+		{internal.SMARTInfo{Serial: "S2", ArraySlot: "disk1"}, 1},
+	} {
+		if err := detectDriveReplacements(store, "unraid", []internal.SMARTInfo{scan.drive}, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		if events, err := store.ListDriveEvents("disk1"); err != nil || len(events) != scan.want {
+			t.Errorf("scan %d: %d replacements, want %d (%v)", i+1, len(events), scan.want, err)
+		}
+	}
+}
+
 // TestDetectDriveReplacements_SkipsNonUnraid — on platforms without
 // stable slot identity, skip detection entirely to avoid false positives.
 // (Serial-as-slot-key can't meaningfully detect "drive replaced in slot"

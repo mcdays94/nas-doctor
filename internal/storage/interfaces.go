@@ -75,6 +75,9 @@ type HistoryStore interface {
 	// StaleSMARTChecker (issue #238) to decide whether to force-wake a
 	// drive that has been in standby longer than Settings.SMART.MaxAgeDays.
 	GetLastSMARTCollectedAt(device string) (time.Time, bool, error)
+	// GetLastSMARTReading returns what a drive said when it was last read,
+	// or nil if it never was. Without a serial number it goes by device name.
+	GetLastSMARTReading(serial, device string) (*internal.SMARTInfo, error)
 	GetAvgTempDuringRange(start, end time.Time) (float64, float64, error)
 	ListDisks() ([]DiskSummary, error)
 	GetAllDiskSparklines(pointsPerDisk int) ([]DiskSparklines, error)
